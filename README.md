@@ -2,7 +2,7 @@
 
 Service type **5002** for OpenPLi enigma2 as a separate package: FFmpeg demuxes,
 audio and video go to the hardware decoders of the receiver. Extracted from the
-built in "FFPlayer" of OpenViX enigma2 (commit `d1b1f2d3ff`), whose player is
+built in "FFPlayer" of OpenViX enigma2 (commit `7348824430`, [PR 1459](https://github.com/OpenViX/enigma2/pull/1459)), whose player is
 based on exteplayer3.
 
 **Status:** compile checked, not yet built with OpenEmbedded and not yet run on
