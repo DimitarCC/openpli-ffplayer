@@ -66,3 +66,23 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# autotools build
+*.pyc
+.deps/
+.libs/
+.dirstamp
+Makefile.in
+aclocal.m4
+autom4te.cache/
+config.*
+configure
+libtool
+py-compile
+compile
+depcomp
+install-sh
+ltmain.sh
+missing
+m4/libtool.m4
+m4/lt*.m4

@@ -1,1 +1,72 @@
-# openpli-ffplayer
+# openpli-ffplayer (serviceext3)
+
+Service type **5002** for OpenPLi enigma2 as a separate package: FFmpeg demuxes,
+audio and video go to the hardware decoders of the receiver. Extracted from the
+built in "FFPlayer" of OpenViX enigma2 (commit `d1b1f2d3ff`), whose player is
+based on exteplayer3.
+
+**Status:** compile checked, not yet built with OpenEmbedded and not yet run on
+a receiver.
+
+## What gets installed
+
+| File | Purpose |
+|---|---|
+| `Plugins/SystemPlugins/ServiceExt3/serviceext3.so` | registers 5002: playback and recording |
+| `Plugins/SystemPlugins/ServiceExt3/plugin.py` | loads the module, settings screen |
+| `/usr/lib/enigma2/libenigma2_ext3player.so` | the player, loaded for every playback |
+| `/usr/bin/enigma2_ext3host` | the process one playback runs in |
+| `/usr/bin/enigma2_exteplayer3` | exteplayer3 command line for other plugins |
+
+If there is no `/usr/bin/exteplayer3`, the service links it to
+`enigma2_exteplayer3` when enigma2 starts. An installed exteplayer3 is left alone.
+
+## Build
+
+Copy `contrib/enigma2-plugin-systemplugins-serviceext3.bb` to
+`meta-openpli/recipes-openpli/enigma2-plugins/` in openpli-oe-core (branch
+`wrynose`), then:
+
+    bitbake enigma2-plugin-systemplugins-serviceext3
+
+FFmpeg: `wrynose` currently has 8.0.3. The player also compiles against 9.1.
+It does not compile against 4.4.
+
+## Use
+
+Restart enigma2 after installing. Play a stream by giving its bouquet entry
+service type 5002:
+
+    #SERVICE 5002:0:1:0:0:0:0:0:0:0:http%3a//example.com/stream.ts:Name
+
+Settings: plugin browser, **FFPlayer (5002)**.
+
+**ServiceApp** also provides 5002. While it is installed, this plugin does not
+register the service; remove ServiceApp and restart to use this one.
+
+## Differences from the OpenViX version
+
+OpenPLi enigma2 lacks some things the built in version uses:
+
+* 4097 cannot be redirected to this player (no `redirectPlayback`).
+* No tone mapping of the OSD during HDR playback.
+* No video/audio bitrate, HDR type or channel count reported to skins.
+* No "Play with FFPlayer" in the movie list and no 5002 choice added to menus.
+* Picture in picture is implemented in the service, but depends on the image
+  calling `setTarget()` for 5002; not checked on OpenPLi.
+
+The FFmpeg of OpenPLi has no E-AC3 encoder enabled, so the "to E-AC3" options
+fall back to AC3.
+
+## Sources
+
+* `player/` is `lib/service/ext3/` of OpenViX, unchanged.
+* `serviceext3/sharedstream.*` is unchanged apart from one include.
+* `serviceext3/serviceext3.{cpp,h}` are ported to the OpenPLi interfaces.
+
+To take over later OpenViX fixes, copy `player/` again (and check
+`player/Makefile.am` for new files) and apply the service changes as a diff.
+
+## Licence
+
+GPL v2, see `COPYING` and `player/LICENSE`.
