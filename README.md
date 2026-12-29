@@ -51,6 +51,9 @@ OpenPLi enigma2 lacks some things the built in version uses:
 * 4097 cannot be redirected to this player (no `redirectPlayback`).
 * No tone mapping of the OSD during HDR playback.
 * No video/audio bitrate, HDR type or channel count reported to skins.
+* IPTV recordings carry WebVTT/text subtitles as teletext pages, but the changes
+  OpenViX made to its teletext parser and DVB player for their timing and track
+  switching are part of enigma2 and are not in this plugin.
 * No "Play with FFPlayer" in the movie list and no 5002 choice added to menus.
 * Picture in picture is implemented in the service, but depends on the image
   calling `setTarget()` for 5002; not checked on OpenPLi.

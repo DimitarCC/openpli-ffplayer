@@ -120,6 +120,8 @@ EXTRA_DIST = \
 	include/pes.h \
 	include/playback.h \
 	include/pts_clock.h \
+	include/rec_teletext.h \
+	include/rec_timeline.h \
 	include/stm_ioctls.h \
 	include/strbuffer.h \
 	include/version.h \

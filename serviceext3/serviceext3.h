@@ -279,6 +279,7 @@ private:
 	};
 
 	void launch();
+	void restartLive();
 	static gpointer playerThread(gpointer data);
 	static void messageCallback(const char *line, size_t len, void *context);
 	static void graphicCallback(uint32_t track, int64_t start_ms, int64_t end_ms, uint32_t count, const Ext3GraphicRect *rects, int32_t window_w, int32_t window_h, void *context);
@@ -318,7 +319,8 @@ private:
 	GThread *m_thread;
 	std::shared_ptr<eExt3ThreadState> m_state;
 	bool m_started, m_playing, m_paused, m_stopped, m_eof_sent;
-	ePtr<eTimer> m_poll_timer, m_sub_timer, m_gfx_timer, m_gfx_hide_timer, m_passthrough_fix_timer;
+	ePtr<eTimer> m_poll_timer, m_sub_timer, m_gfx_timer, m_gfx_hide_timer, m_passthrough_fix_timer, m_restart_timer;
+	int64_t m_launch_us; /* when the player was started */
 
 	int m_width, m_height, m_framerate, m_progressive, m_gamma;
 	int m_pip_decoder; /* picture in picture: video only on this decoder (see setTarget), -1 for the main picture */
