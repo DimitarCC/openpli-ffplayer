@@ -6268,15 +6268,21 @@ static void FFMPEGThread(Context_t *context)
                                 }
                                 out_sample_rate = *rate ? *rate : 44100;
                             }
+                            /* HiSilicon: nothing above 48 kHz, to be on the safe
+                             * side, though the SDK takes up to 192 kHz */
+                            if (STB_HISILICON == GetSTBType() && out_sample_rate > 48000)
+                            {
+                                out_sample_rate = 48000;
+                            }
 
-                            /* HiSilicon set to downmix: the multichannel and high
-                             * rate PCM of TrueHD/MLP does not play there. In any
-                             * other setting the channels stay, the box may encode
-                             * them again (Dolby Digital +) */
-                            const int32_t hisi_truehd = STB_HISILICON == GetSTBType() &&
-                                (AV_CODEC_ID_TRUEHD == c->codec_id || AV_CODEC_ID_MLP == c->codec_id) &&
+                            /* HiSilicon set to downmix: multichannel PCM does
+                             * not play there. In any other setting the channels
+                             * stay, the box may encode them again (Dolby Digital +) */
+                            const int32_t hisi_downmix = STB_HISILICON == GetSTBType() &&
                                 HisiSetToDownmix();
-                            if (hisi_truehd)
+                            /* nor does high rate PCM of TrueHD/MLP */
+                            if (hisi_downmix &&
+                                (AV_CODEC_ID_TRUEHD == c->codec_id || AV_CODEC_ID_MLP == c->codec_id))
                             {
                                 out_sample_rate = 48000;
                             }
@@ -6305,7 +6311,7 @@ static void FFMPEGThread(Context_t *context)
                             out_channel_layout = c->channel_layout;
 #endif
 
-                            uint8_t downmix = (stereo_software_decoder || hisi_truehd) && out_channels > 2 ? 1 : 0;
+                            uint8_t downmix = (stereo_software_decoder || hisi_downmix) && out_channels > 2 ? 1 : 0;
 #ifdef __sh__
                             // player2 won't play mono
                             if (out_channel_layout == AV_CH_LAYOUT_MONO)
@@ -8306,6 +8312,14 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
 
             /* the HDMI output runs at 192 kHz for it: not for 44.1, 88.2 and 176.4 kHz */
             if (encoding != NULL && !strcmp(encoding, BCM_AO_TRUEHD) && get_codecpar(stream)->sample_rate % 48000)
+            {
+                encoding = "A_IPCM";
+            }
+
+            /* HiSilicon set to downmix: DTS is decoded too, it goes out as
+             * stereo PCM at 48 kHz at the most, like the other codecs */
+            if (encoding != NULL && !strcmp(encoding, "A_DTS") &&
+                STB_HISILICON == GetSTBType() && HisiSetToDownmix())
             {
                 encoding = "A_IPCM";
             }
