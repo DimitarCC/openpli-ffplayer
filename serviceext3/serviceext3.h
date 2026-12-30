@@ -155,6 +155,7 @@ public:
 	eServiceFactoryExt3();
 	virtual ~eServiceFactoryExt3();
 	enum { id = 0x138A }; /* 5002 */
+	enum { idMedia = 0x1001, idExt3Player = 0x1389 }; /* 4097 and 5001, when no other player provides them */
 
 	RESULT play(const eServiceReference &, ePtr<iPlayableService> &ptr);
 	RESULT record(const eServiceReference &, ePtr<iRecordableService> &ptr);
@@ -163,6 +164,7 @@ public:
 	RESULT offlineOperations(const eServiceReference &, ePtr<iServiceOfflineOperations> &ptr) { ptr = 0; return -1; }
 private:
 	ePtr<eStaticServiceExt3Info> m_service_info;
+	bool m_takes_over;
 };
 
 class eServiceExt3: public iPlayableService, public iPauseableService, public iSeekableService,

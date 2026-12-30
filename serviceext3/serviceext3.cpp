@@ -758,17 +758,22 @@ void eExt3Teardown(GThread *thread, std::shared_ptr<eExt3ThreadState> state, std
 
 /* ------------------------------------------------------------------ factory */
 
-/* the ServiceApp plugin brings its own 5001/5002 services: when it is installed this built in one stays out of its way */
-static bool serviceAppInstalled() 
+static bool pluginInstalled(const char *name)
 {
 	static const char *files[] = {"plugin.pyc", "plugin.py", "plugin.pyo"};
 	for (const char *f : files)
 	{
-		std::string p = eEnv::resolve("${libdir}/enigma2/python/Plugins/SystemPlugins/ServiceApp/") + f;
+		std::string p = eEnv::resolve("${libdir}/enigma2/python/Plugins/SystemPlugins/") + name + "/" + f;
 		if (access(p.c_str(), R_OK) == 0)
 			return true;
 	}
 	return false;
+}
+
+/* the ServiceApp plugin brings its own 5001/5002 services: when it is installed this built in one stays out of its way */
+static bool serviceAppInstalled()
+{
+	return pluginInstalled("ServiceApp");
 }
 
 /* for Python (serviceext3.available()): the 5002 service can play, its player process and module are installed */
@@ -778,6 +783,12 @@ bool ext3ServiceAvailable()
 		return false;
 	return access(eEnv::resolve("${bindir}/enigma2_ext3host").c_str(), X_OK) == 0 &&
 		access(eEnv::resolve("${libdir}/enigma2/libenigma2_ext3player.so").c_str(), R_OK) == 0;
+}
+
+/* for Python (serviceext3.takesOver4097()): without another media player the 4097 and 5001 services are played here too */
+bool ext3TakesOver4097()
+{
+	return ext3ServiceAvailable() && !pluginInstalled("ServiceMP3") && !pluginInstalled("ServiceHisilicon");
 }
 
 /* Plugins start /usr/bin/exteplayer3 themselves (E2iPlayer and others). Without that binary the script that runs the
@@ -807,6 +818,21 @@ eServiceFactoryExt3::eServiceFactoryExt3()
 		std::list<std::string> extensions; /* 5002 is only ever used by reference type */
 		sc->addServiceFactory(eServiceFactoryExt3::id, this, extensions);
 	}
+	m_takes_over = sc && ext3TakesOver4097();
+	if (m_takes_over)
+	{
+		/* the files servicemp3 plays */
+		std::list<std::string> extensions = {
+		"dts", "mp3", "wav", "wave", "oga", "ogg", "flac", "m4a", "mp2", "m2a", "wma", "ac3", "mka", "aac", "ape",
+		"alac", "mpg", "vob", "m4v", "mkv", "avi", "divx", "dat", "flv", "mp4", "mov", "wmv", "asf", "3gp", "3g2",
+		"mpeg", "mpe", "rm", "rmvb", "ogm", "ogv", "m3u8", "stream", "webm", "amr", "au", "mid", "wv", "pva",
+		"wtv"
+		};
+		sc->addServiceFactory(idMedia, this, extensions);
+		std::list<std::string> none;
+		sc->addServiceFactory(idExt3Player, this, none);
+		eDebug(EXT3_TAG "no other media player is installed: 4097 and 5001 are played here");
+	}
 	provideExteplayer3();
 	m_service_info = new eStaticServiceExt3Info();
 }
@@ -817,6 +843,11 @@ eServiceFactoryExt3::~eServiceFactoryExt3()
 	eServiceCenter::getPrivInstance(sc);
 	if (sc && !serviceAppInstalled())
 		sc->removeServiceFactory(eServiceFactoryExt3::id);
+	if (sc && m_takes_over)
+	{
+		sc->removeServiceFactory(idMedia);
+		sc->removeServiceFactory(idExt3Player);
+	}
 }
 
 RESULT eServiceFactoryExt3::play(const eServiceReference &ref, ePtr<iPlayableService> &ptr)

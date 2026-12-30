@@ -48,7 +48,10 @@ register the service; remove ServiceApp and restart to use this one.
 
 OpenPLi enigma2 lacks some things the built in version uses:
 
-* 4097 cannot be redirected to this player (no `redirectPlayback`).
+* 4097 cannot be redirected to this player while servicemp3 or
+  servicehisilicon is installed (no `redirectPlayback`). Without them and
+  ServiceApp, the plugin provides 4097 and 5001 itself, and the GStreamer menu
+  entries are not shown.
 * No tone mapping of the OSD during HDR playback.
 * No video/audio bitrate, HDR type or channel count reported to skins.
 * IPTV recordings carry WebVTT/text subtitles as teletext pages, but the changes

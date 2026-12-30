@@ -225,9 +225,10 @@ def Plugins(**kwargs):
 		PluginDescriptor(name="FFPlayer (5002)", description=_("Settings of the FFmpeg based player"), where=PluginDescriptor.WHERE_PLUGINMENU, needsRestart=True, fnc=openSetup)
 	]
 	if serviceext3 is not None and serviceext3.available():
-		plugins += [
-			PluginDescriptor(name=name, description=name, where=PluginDescriptor.WHERE_MOVIELIST, needsRestart=False, fnc=fnc)
-			for name, fnc in ((_("Play with FFPlayer"), playWithFFPlayer), (_("Play with GStreamer"), playWithGStreamer))
-		]
-		plugins.append(PluginDescriptor(name=_("Switch player: FFPlayer / GStreamer"), where=PluginDescriptor.WHERE_CHANNEL_CONTEXT_MENU, needsRestart=False, fnc=togglePlayer))
+		entries = [(_("Play with FFPlayer"), playWithFFPlayer)]
+		# without another media player 4097 is FFPlayer too: there is nothing to choose
+		if not serviceext3.takesOver4097():
+			entries.append((_("Play with GStreamer"), playWithGStreamer))
+			plugins.append(PluginDescriptor(name=_("Switch player: FFPlayer / GStreamer"), where=PluginDescriptor.WHERE_CHANNEL_CONTEXT_MENU, needsRestart=False, fnc=togglePlayer))
+		plugins += [PluginDescriptor(name=name, description=name, where=PluginDescriptor.WHERE_MOVIELIST, needsRestart=False, fnc=fnc) for name, fnc in entries]
 	return plugins
