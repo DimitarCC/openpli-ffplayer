@@ -18,6 +18,7 @@ libenigma2_ext3player_la_SOURCES = \
 	output/linuxdvb_buffering.c \
 	output/graphic_subtitle.c \
 	output/hisi_ao.c \
+	output/bcm_ao.c \
 	output/linuxdvb_mipsel.c \
 	output/writer/common/pes.c \
 	output/writer/common/misc.c \
@@ -101,6 +102,7 @@ EXTRA_DIST = \
 	external/plugins/png.h \
 	include/aac.h \
 	include/avcc.h \
+	include/bcm_ao.h \
 	include/bcm_ioctls.h \
 	include/ca_bundle.h \
 	include/common.h \

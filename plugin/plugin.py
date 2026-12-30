@@ -20,7 +20,8 @@ config.misc.ext3_dts_ac3 = ConfigYesNo(default=False)
 config.misc.ext3_truehd_ac3 = ConfigYesNo(default=False)
 config.misc.ext3_dts_eac3 = ConfigYesNo(default=False)
 config.misc.ext3_truehd_eac3 = ConfigYesNo(default=False)
-config.misc.ext3_heaac_aaclc = ConfigYesNo(default=False)
+# HE-AAC to AAC-LC: must be on, otherwise HE-AAC audio is always silent. Not in the settings screen.
+config.misc.ext3_heaac_aaclc = ConfigYesNo(default=True)
 config.misc.ext3_passthrough_fix = ConfigYesNo(default=False)
 config.misc.ext3_passthrough_fix_delay = ConfigSelectionNumber(min=0, max=5000, stepwidth=100, default=0)
 config.misc.ext3_debug = ConfigYesNo(default=False)
@@ -40,7 +41,6 @@ SETTINGS = (
 	(_("Transcode DTS to E-AC3"), config.misc.ext3_dts_eac3),
 	(_("Transcode TrueHD to AC3"), config.misc.ext3_truehd_ac3),
 	(_("Transcode TrueHD to E-AC3"), config.misc.ext3_truehd_eac3),
-	(_("Transcode HE-AAC to AAC-LC"), config.misc.ext3_heaac_aaclc),
 	(_("AC3 passthrough fix"), config.misc.ext3_passthrough_fix),
 	(_("AC3 passthrough fix delay (ms)"), config.misc.ext3_passthrough_fix_delay),
 	(_("One connection for playback and recording"), config.recording.iptv_single_connection),
