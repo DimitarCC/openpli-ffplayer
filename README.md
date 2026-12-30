@@ -54,7 +54,13 @@ OpenPLi enigma2 lacks some things the built in version uses:
 * IPTV recordings carry WebVTT/text subtitles as teletext pages, but the changes
   OpenViX made to its teletext parser and DVB player for their timing and track
   switching are part of enigma2 and are not in this plugin.
-* No "Play with FFPlayer" in the movie list and no 5002 choice added to menus.
+* The channel list menu has "Switch player: FFPlayer / GStreamer" for IPTV
+  services (kept in `/etc/enigma2/iptv_service_player`). Its label is the same
+  for every service, a message tells which player was chosen. An address that
+  another plugin resolves and starts by itself keeps its own player.
+* No 5002 choice added to the service type menus. The movie list menu has
+  "Play with FFPlayer" and "Play with GStreamer", which can also be assigned to
+  its colour buttons.
 * Picture in picture is implemented in the service, but depends on the image
   calling `setTarget()` for 5002; not checked on OpenPLi.
 

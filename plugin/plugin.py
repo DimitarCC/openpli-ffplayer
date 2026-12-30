@@ -1,9 +1,14 @@
+from enigma import eServiceReference, eTimer
+
 from Components.ActionMap import ActionMap
 from Components.config import config, ConfigSelection, ConfigSelectionNumber, ConfigYesNo, getConfigListEntry
 from Components.ConfigList import ConfigListScreen
 from Components.Label import Label
 from Components.Sources.StaticText import StaticText
+from Navigation import Navigation
 from Plugins.Plugin import PluginDescriptor
+from Screens.MessageBox import MessageBox
+from Screens.PictureInPicture import PictureInPicture
 from Screens.Screen import Screen
 
 # The service reads these by name, so they exist before the first playback.
@@ -90,7 +95,139 @@ def openSetup(session, **kwargs):
 	session.open(ServiceExt3Setup)
 
 
+def playMovieWith(serviceType, session, service):
+	"""Plays the file selected in the movie list with the given player."""
+	from Screens.InfoBar import InfoBar
+	from Screens.MovieSelection import MovieSelection
+	# the movie list is on top again when its menu or one of its buttons calls this
+	movieList = session.current_dialog
+	if not isinstance(movieList, MovieSelection) or service is None or service.flags & eServiceReference.mustDescent:
+		return
+
+	def play(answer):
+		if answer:
+			ref = eServiceReference(serviceType, 0, service.getPath())
+			ref.setName(service.getName())
+			if movieList.list.playInBackground:  # the preview
+				movieList.list.playInBackground = None
+				session.nav.stopService()
+			movieList.saveconfig()
+			movieList.close(ref)  # whoever opened the list plays it
+
+	InfoBar.instance.checkTimeshiftRunning(play)
+
+
+def playWithFFPlayer(session, service, **kwargs):
+	playMovieWith(5002, session, service)
+
+
+def playWithGStreamer(session, service, **kwargs):
+	playMovieWith(4097, session, service)
+
+
+class ServicePlayer:
+	"""The player chosen in the channel list for an IPTV service, which overrides the type of its reference."""
+
+	FILENAME = "/etc/enigma2/iptv_service_player"
+	PLAYERS = {4097: "GStreamer", 5002: "FFPlayer"}
+
+	def __init__(self):
+		self.data = {}  # eServiceReference.toCompareString() -> 4097 or 5002
+		try:
+			with open(self.FILENAME) as f:
+				for line in f:
+					key, separator, player = line.strip().rpartition("|")
+					if separator and player in ("4097", "5002"):
+						self.data[key] = int(player)
+		except OSError:
+			pass  # nothing chosen yet
+
+	def isIPTV(self, ref):
+		"""Stream services only: not DVB (type 1, also with a url) and not local files."""
+		if not ref or ref.type not in self.PLAYERS:
+			return False
+		path = ref.getPath()
+		return "://" in path and not path.startswith("file:")
+
+	def chosen(self, ref):
+		return self.data.get(ref.toCompareString()) if ref else None
+
+	def apply(self, ref):
+		player = self.chosen(ref)
+		if not player or player == ref.type:
+			return ref
+		return eServiceReference("%d:%s" % (player, ref.toString().split(":", 1)[1]))
+
+	def toggle(self, ref):
+		"""Returns the player the service is played with from now on."""
+		player = 4097 if (self.chosen(ref) or ref.type) == 5002 else 5002
+		if player == ref.type:
+			self.data.pop(ref.toCompareString(), None)
+		else:
+			self.data[ref.toCompareString()] = player
+		try:
+			with open(self.FILENAME, "w") as f:
+				f.writelines("%s|%d\n" % item for item in sorted(self.data.items()))
+		except OSError as err:
+			print("[ServiceExt3] cannot save the chosen player:", err)
+		return player
+
+
+servicePlayer = ServicePlayer()
+messageTimer = eTimer()
+
+
+def playChosenPlayer(nav, playref, event, infobar):
+	"""Navigation.playServiceExtensions: plays the service with the player chosen for it."""
+	if servicePlayer.apply(playref) is playref:
+		return playref
+	# enigma2 stops at the first extension that changes the reference: the others, which may
+	# turn its address into another one, run first
+	original = playref.toString()
+	for extension in Navigation.playServiceExtensions:
+		if extension is playChosenPlayer:
+			continue
+		result = extension(nav, playref, event, infobar)
+		newref, isAsync = result if isinstance(result, tuple) else (result, False)
+		if isAsync:  # that extension starts the playback itself
+			return result
+		if newref.toString() != original:
+			return eServiceReference("%d:%s" % (servicePlayer.chosen(playref), newref.toString().split(":", 1)[1]))
+	return servicePlayer.apply(playref)
+
+
+def playChosenPlayerInPiP(pip, ref):
+	return ref and servicePlayer.apply(ref)
+
+
+def togglePlayer(session, service, **kwargs):
+	"""The entry of the channel list menu."""
+	if servicePlayer.isIPTV(service):
+		ref = eServiceReference(service.toString())  # the list moves its selection
+		player = servicePlayer.toggle(ref)
+		if session.nav.getCurrentlyPlayingServiceReference() == ref:
+			session.nav.restartService()
+		text = _("This service is now played with %s.") % ServicePlayer.PLAYERS[player]
+	else:
+		text = _("The player can only be chosen for IPTV services.")
+	# the menu closes itself after this call, so the message opens after that
+	messageTimer.callback[:] = [lambda: session.open(MessageBox, text, MessageBox.TYPE_INFO, timeout=4)]
+	messageTimer.start(100, True)
+
+
+if serviceext3 is not None and serviceext3.available():
+	Navigation.playServiceExtensions.insert(0, playChosenPlayer)
+	PictureInPicture.playServiceExtensions.append(playChosenPlayerInPiP)
+
+
 def Plugins(**kwargs):
-	return [
+	plugins = [
 		PluginDescriptor(name="FFPlayer (5002)", description=_("Settings of the FFmpeg based player"), where=PluginDescriptor.WHERE_PLUGINMENU, needsRestart=True, fnc=openSetup)
 	]
+	if serviceext3 is not None and serviceext3.available():
+		plugins += [
+			PluginDescriptor(name=name, description=name, where=PluginDescriptor.WHERE_MOVIELIST, needsRestart=False, fnc=fnc)
+			for name, fnc in ((_("Play with FFPlayer"), playWithFFPlayer), (_("Play with GStreamer"), playWithGStreamer))
+		]
+		plugins.append(PluginDescriptor(name=_("Switch player: FFPlayer / GStreamer"), where=PluginDescriptor.WHERE_CHANNEL_CONTEXT_MENU, needsRestart=False, fnc=togglePlayer))
+	return plugins
