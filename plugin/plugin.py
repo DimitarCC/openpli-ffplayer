@@ -1,3 +1,5 @@
+from os.path import exists
+
 from enigma import eServiceReference, eTimer
 
 from Components.ActionMap import ActionMap
@@ -10,6 +12,7 @@ from Plugins.Plugin import PluginDescriptor
 from Screens.MessageBox import MessageBox
 from Screens.PictureInPicture import PictureInPicture
 from Screens.Screen import Screen
+from Tools.Directories import resolveFilename, SCOPE_PLUGINS
 
 # The service reads these by name, so they exist before the first playback.
 config.misc.ext3_aac_swdec = ConfigSelection(default="0", choices=[("0", _("Off")), ("1", "AAC"), ("2", "AAC LATM"), ("3", "AAC + AAC LATM")])
@@ -117,12 +120,40 @@ def playMovieWith(serviceType, session, service):
 	InfoBar.instance.checkTimeshiftRunning(play)
 
 
-def playWithFFPlayer(session, service, **kwargs):
+def playWith4097(session, service, **kwargs):
+	playMovieWith(4097, session, service)
+
+
+def playWith5001(session, service, **kwargs):
+	playMovieWith(5001, session, service)
+
+
+def playWith5002(session, service, **kwargs):
 	playMovieWith(5002, session, service)
 
 
-def playWithGStreamer(session, service, **kwargs):
-	playMovieWith(4097, session, service)
+def pluginInstalled(name):
+	return any(exists(resolveFilename(SCOPE_PLUGINS, "SystemPlugins/%s/plugin.%s" % (name, ext))) for ext in ("py", "pyc", "pyo"))
+
+
+def moviePlayers():
+	"""The players of this box for the movie list menu: (label, function that plays with it)."""
+	ffplayer = serviceext3 is not None and serviceext3.available()
+	ffplayer4097 = serviceext3 is not None and serviceext3.takesOver4097()
+	players = []
+	if ffplayer:
+		players.append((_("Play with FFPlayer"), playWith5002))
+	elif ffplayer4097:
+		players.append((_("Play with FFPlayer"), playWith4097))
+	if not ffplayer4097:  # else 4097 is FFPlayer, listed already
+		if pluginInstalled("ServiceHisilicon"):  # it takes 4097 over from servicemp3
+			players.append((_("Play with HiSilicon player"), playWith4097))
+		elif pluginInstalled("ServiceMP3"):
+			players.append((_("Play with GStreamer"), playWith4097))
+	if pluginInstalled("ServiceApp"):
+		players.append((_("Play with GstPlayer (ServiceApp)"), playWith5001))
+		players.append((_("Play with ExtePlayer3 (ServiceApp)"), playWith5002))
+	return players
 
 
 class ServicePlayer:
@@ -224,11 +255,8 @@ def Plugins(**kwargs):
 	plugins = [
 		PluginDescriptor(name="FFPlayer (5002)", description=_("Settings of the FFmpeg based player"), where=PluginDescriptor.WHERE_PLUGINMENU, needsRestart=True, fnc=openSetup)
 	]
-	if serviceext3 is not None and serviceext3.available():
-		entries = [(_("Play with FFPlayer"), playWithFFPlayer)]
-		# without another media player 4097 is FFPlayer too: there is nothing to choose
-		if not serviceext3.takesOver4097():
-			entries.append((_("Play with GStreamer"), playWithGStreamer))
-			plugins.append(PluginDescriptor(name=_("Switch player: FFPlayer / GStreamer"), where=PluginDescriptor.WHERE_CHANNEL_CONTEXT_MENU, needsRestart=False, fnc=togglePlayer))
-		plugins += [PluginDescriptor(name=name, description=name, where=PluginDescriptor.WHERE_MOVIELIST, needsRestart=False, fnc=fnc) for name, fnc in entries]
+	plugins += [PluginDescriptor(name=name, description=name, where=PluginDescriptor.WHERE_MOVIELIST, needsRestart=False, fnc=fnc) for name, fnc in moviePlayers()]
+	# without another media player 4097 is FFPlayer too: there is nothing to switch to
+	if serviceext3 is not None and serviceext3.available() and not serviceext3.takesOver4097():
+		plugins.append(PluginDescriptor(name=_("Switch player: FFPlayer / GStreamer"), where=PluginDescriptor.WHERE_CHANNEL_CONTEXT_MENU, needsRestart=False, fnc=togglePlayer))
 	return plugins

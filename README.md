@@ -62,7 +62,8 @@ OpenPLi enigma2 lacks some things the built in version uses:
   for every service, a message tells which player was chosen. An address that
   another plugin resolves and starts by itself keeps its own player.
 * No 5002 choice added to the service type menus. The movie list menu has
-  "Play with FFPlayer" and "Play with GStreamer", which can also be assigned to
+  a "Play with ..." entry for each player installed (FFPlayer, GStreamer or the
+  HiSilicon player, and the two of ServiceApp), which can also be assigned to
   its colour buttons.
 * Picture in picture is implemented in the service, but depends on the image
   calling `setTarget()` for 5002; not checked on OpenPLi.
