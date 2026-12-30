@@ -155,7 +155,7 @@ public:
 	eServiceFactoryExt3();
 	virtual ~eServiceFactoryExt3();
 	enum { id = 0x138A }; /* 5002 */
-	enum { idMedia = 0x1001, idExt3Player = 0x1389 }; /* 4097 and 5001, when no other player provides them */
+	enum { idMedia = 0x1001, idExt3Player = 0x1389 }; /* 4097 and 5001 */
 
 	RESULT play(const eServiceReference &, ePtr<iPlayableService> &ptr);
 	RESULT record(const eServiceReference &, ePtr<iRecordableService> &ptr);

@@ -19,7 +19,7 @@ static PyObject *takesOver4097(PyObject *, PyObject *)
 static PyMethodDef serviceext3Methods[] =
 {
 	{"available", available, METH_NOARGS, "True if the 5002 services are played by this plugin"},
-	{"takesOver4097", takesOver4097, METH_NOARGS, "True if the 4097 and 5001 services are played by this plugin too"},
+	{"takesOver4097", takesOver4097, METH_NOARGS, "True if the 4097 services are played by this plugin too"},
 	{NULL, NULL, 0, NULL}
 };
 

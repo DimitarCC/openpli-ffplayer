@@ -41,17 +41,17 @@ service type 5002:
 
 Settings: plugin browser, **FFPlayer (5002)**.
 
-**ServiceApp** also provides 5002. While it is installed, this plugin does not
-register the service; remove ServiceApp and restart to use this one.
+The plugin provides 5001 and 5002. **ServiceApp** provides them too: while it
+is installed, this plugin does not register them; remove ServiceApp and restart
+to use these.
 
 ## Differences from the OpenViX version
 
 OpenPLi enigma2 lacks some things the built in version uses:
 
 * 4097 cannot be redirected to this player while servicemp3 or
-  servicehisilicon is installed (no `redirectPlayback`). Without them and
-  ServiceApp, the plugin provides 4097 and 5001 itself, and the GStreamer menu
-  entries are not shown.
+  servicehisilicon is installed (no `redirectPlayback`). Without them the
+  plugin provides 4097 itself, and the GStreamer menu entries are not shown.
 * No tone mapping of the OSD during HDR playback.
 * No video/audio bitrate, HDR type or channel count reported to skins.
 * IPTV recordings carry WebVTT/text subtitles as teletext pages, but the changes

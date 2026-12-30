@@ -776,19 +776,22 @@ static bool serviceAppInstalled()
 	return pluginInstalled("ServiceApp");
 }
 
-/* for Python (serviceext3.available()): the 5002 service can play, its player process and module are installed */
-bool ext3ServiceAvailable()
+static bool playerInstalled()
 {
-	if (serviceAppInstalled())
-		return false;
 	return access(eEnv::resolve("${bindir}/enigma2_ext3host").c_str(), X_OK) == 0 &&
 		access(eEnv::resolve("${libdir}/enigma2/libenigma2_ext3player.so").c_str(), R_OK) == 0;
 }
 
-/* for Python (serviceext3.takesOver4097()): without another media player the 4097 and 5001 services are played here too */
+/* for Python (serviceext3.takesOver4097()): without servicemp3 and servicehisilicon the 4097 services are played here too */
 bool ext3TakesOver4097()
 {
-	return ext3ServiceAvailable() && !pluginInstalled("ServiceMP3") && !pluginInstalled("ServiceHisilicon");
+	return playerInstalled() && !pluginInstalled("ServiceMP3") && !pluginInstalled("ServiceHisilicon");
+}
+
+/* for Python (serviceext3.available()): the 5002 service is played here and its player process and module are installed */
+bool ext3ServiceAvailable()
+{
+	return !serviceAppInstalled() && playerInstalled();
 }
 
 /* Plugins start /usr/bin/exteplayer3 themselves (E2iPlayer and others). Without that binary the script that runs the
@@ -815,8 +818,9 @@ eServiceFactoryExt3::eServiceFactoryExt3()
 	eServiceCenter::getPrivInstance(sc);
 	if (sc && !serviceAppInstalled())
 	{
-		std::list<std::string> extensions; /* 5002 is only ever used by reference type */
+		std::list<std::string> extensions; /* 5001 and 5002 are only ever used by reference type */
 		sc->addServiceFactory(eServiceFactoryExt3::id, this, extensions);
+		sc->addServiceFactory(idExt3Player, this, extensions);
 	}
 	m_takes_over = sc && ext3TakesOver4097();
 	if (m_takes_over)
@@ -829,9 +833,7 @@ eServiceFactoryExt3::eServiceFactoryExt3()
 		"wtv"
 		};
 		sc->addServiceFactory(idMedia, this, extensions);
-		std::list<std::string> none;
-		sc->addServiceFactory(idExt3Player, this, none);
-		eDebug(EXT3_TAG "no other media player is installed: 4097 and 5001 are played here");
+		eDebug(EXT3_TAG "neither servicemp3 nor servicehisilicon is installed: 4097 is played here");
 	}
 	provideExteplayer3();
 	m_service_info = new eStaticServiceExt3Info();
@@ -842,12 +844,12 @@ eServiceFactoryExt3::~eServiceFactoryExt3()
 	ePtr<eServiceCenter> sc;
 	eServiceCenter::getPrivInstance(sc);
 	if (sc && !serviceAppInstalled())
-		sc->removeServiceFactory(eServiceFactoryExt3::id);
-	if (sc && m_takes_over)
 	{
-		sc->removeServiceFactory(idMedia);
+		sc->removeServiceFactory(eServiceFactoryExt3::id);
 		sc->removeServiceFactory(idExt3Player);
 	}
+	if (sc && m_takes_over)
+		sc->removeServiceFactory(idMedia);
 }
 
 RESULT eServiceFactoryExt3::play(const eServiceReference &ref, ePtr<iPlayableService> &ptr)
