@@ -2039,6 +2039,7 @@ static int ParseParams(int argc,char* argv[], PlayFiles_t *playbackFiles, int *p
                 /* the audio of the streams is not played and nothing global of the main picture is touched */
                 pip_mode_set(decoder);
                 LinuxDvbPipSet(decoder);
+                HisiAvPlayPipSet(decoder);
             }
             break;
         }

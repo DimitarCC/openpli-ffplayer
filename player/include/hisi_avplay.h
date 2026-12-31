@@ -10,6 +10,9 @@ extern Output_t HisiAvPlayOutput;
 /* --hisi-avplay; the module is loaded anew for every playback */
 void HisiAvPlayRequest(int on);
 
+/* --pip N: picture in picture, video only, placed by /proc/stb/vmpeg/N */
+void HisiAvPlayPipSet(int decoder);
+
 /* 1: requested and usable here (HiSilicon, no passthrough, libraries there).
  * All audio is then decoded to PCM. */
 int HisiAvPlayWanted(void);

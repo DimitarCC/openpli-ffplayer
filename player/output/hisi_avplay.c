@@ -54,6 +54,9 @@
 #define STOP_BLACK           1
 #define TRACK_SLAVE          1
 #define DISPLAY1             1
+#define ZORDER_MOVETOP       0             /* HI_LAYER_ZORDER_E */
+#define CAP_LEVEL_FULLHD     4             /* HI_UNF_VCODEC_CAP_LEVEL_E */
+#define PRTCL_LEVEL_H264     1             /* HI_UNF_VCODEC_PRTCL_LEVEL_E */
 #define ASPECT_IGNORE        0             /* HI_UNF_VO_ASPECT_CVRS_E */
 #define ASPECT_LETTERBOX     1             /* whole picture, black bars */
 #define ASPECT_PAN_SCAN      2             /* screen filled, picture cut */
@@ -145,6 +148,7 @@ static struct {
     int32_t (*set_window_attr)(uint32_t, const window_attr_t *);   /* optional */
     int32_t (*disp_init)(void);                                    /* optional */
     int32_t (*virtual_screen)(int, uint32_t *, uint32_t *);        /* optional */
+    int32_t (*window_zorder)(uint32_t, int);                       /* optional */
     int32_t (*vo_init)(int);
     int32_t (*create_window)(const window_attr_t *, uint32_t *);
     int32_t (*destroy_window)(uint32_t);
@@ -163,10 +167,12 @@ static struct {
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int requested;
+static int pip;                /* 0: the main picture, else the decoder of enigma2's picture in picture */
 static int have_player, have_video, have_audio, have_window, have_track;
 static uint32_t player, window, track;
 static window_attr_t window_attr;
 static pthread_t window_thread;
+static int window_shown;
 static int window_thread_running;
 static volatile int window_thread_quit;
 static uint32_t screen_width, screen_height;   /* what the window positions are in */
@@ -244,12 +250,18 @@ static int load_libraries(void)
     *(void **)&api.set_window_attr = dlsym(msp, "HI_UNF_VO_SetWindowAttr");
     *(void **)&api.disp_init = dlsym(msp, "HI_UNF_DISP_Init");
     *(void **)&api.virtual_screen = dlsym(msp, "HI_UNF_DISP_GetVirtualScreen");
+    *(void **)&api.window_zorder = dlsym(msp, "HI_UNF_VO_SetWindowZorder");
     return !missing;
 }
 
 void HisiAvPlayRequest(int on)
 {
     requested = on;
+}
+
+void HisiAvPlayPipSet(int decoder)
+{
+    pip = decoder;
 }
 
 static int passthrough_set(void)
@@ -269,7 +281,8 @@ int HisiAvPlayWanted(void)
 {
     static int loaded = -1;
 
-    if (!requested || STB_HISILICON != GetSTBType() || passthrough_set())
+    /* the picture in picture has no sound: passthrough does not matter there */
+    if (!requested || STB_HISILICON != GetSTBType() || (!pip && passthrough_set()))
         return 0;
     if (loaded < 0)
     {
@@ -331,11 +344,14 @@ static int create_player(void)
         if (api.disp_init)
             api.disp_init();
         api.vo_init(0);
-        api.snd_init();
-        /* the sound device is normally open already: a failure is not final */
-        if (api.snd_get_open_attr(0, open_attr) == 0)
-            api.snd_open(0, open_attr);
-        api.register_acodec(HISI_LIBDIR "libHA.AUDIO.PCM.decode.so");
+        if (!pip)
+        {
+            api.snd_init();
+            /* the sound device is normally open already: a failure is not final */
+            if (api.snd_get_open_attr(0, open_attr) == 0)
+                api.snd_open(0, open_attr);
+            api.register_acodec(HISI_LIBDIR "libHA.AUDIO.PCM.decode.so");
+        }
         initialised = 1;
     }
     memset(attr, 0, sizeof(attr));
@@ -356,7 +372,7 @@ static int create_player(void)
 
 /* Where enigma2 wants the picture (eVideoWidget: previews in menus and skins, the screen
  * position setting): /proc/stb/vmpeg/0/dst_*, hex, on a grid of 720x576. All zero: the whole screen */
-static void window_position(int32_t rect[4])
+static int window_position(int32_t rect[4])
 {
     static const char *names[4] = { "left", "top", "width", "height" };
     int value[4];
@@ -368,22 +384,25 @@ static void window_position(int32_t rect[4])
         char path[64], text[32];
         FILE *file;
 
-        snprintf(path, sizeof(path), "/proc/stb/vmpeg/0/dst_%s", names[i]);
+        snprintf(path, sizeof(path), "/proc/stb/vmpeg/%d/dst_%s", pip, names[i]);
         file = fopen(path, "r");
         if (!file)
-            return;
+            return 0;
         value[i] = fgets(text, sizeof(text), file) ? (int)strtoul(text, NULL, 16) : -1;
         fclose(file);
         if (value[i] < 0 || value[i] > 4096)
-            return;
+            return 0;
     }
-    if (!value[2] || !value[3] || (!value[0] && !value[1] && 720 == value[2] && 576 == value[3]))
-        return;
+    if (!value[2] || !value[3])
+        return 0;
+    if (!value[0] && !value[1] && 720 == value[2] && 576 == value[3])
+        return 1;                       /* all zero in rect: the whole screen */
     /* even numbers, as the video layer wants them */
     rect[0] = (value[0] * screen_width / 720) & ~1;
     rect[1] = (value[1] * screen_height / 576) & ~1;
     rect[2] = (value[2] * screen_width / 720) & ~1;
     rect[3] = (value[3] * screen_height / 576) & ~1;
+    return 1;
 }
 
 static int open_video(const char *encoding)
@@ -394,7 +413,16 @@ static int open_video(const char *encoding)
 
     if (codec < 0 || create_player())
         return -1;
-    ret = api.chn_open(player, CHAN_VID, NULL);
+    ret = -1;
+    if (pip)
+    {
+        /* HI_UNF_AVPLAY_OPEN_OPT_S: a second decoder is small, ask no more than it needs */
+        static const uint32_t small[3] = { 0, CAP_LEVEL_FULLHD, PRTCL_LEVEL_H264 };
+
+        ret = api.chn_open(player, CHAN_VID, small);
+    }
+    if (ret != 0)
+        ret = api.chn_open(player, CHAN_VID, NULL);
     if (ret != 0)
     {
         av_log_line("video channel failed: 0x%x", (unsigned)ret);
@@ -424,15 +452,17 @@ static int open_video(const char *encoding)
         av_log_line("virtual screen unknown, taken as 1280x720");
     }
     /* before the window shows: it may be for a preview */
-    window_position(window_attr.out_rect);
+    const int placed = window_position(window_attr.out_rect);
     ret = api.create_window(&window_attr, &window);
     if (ret == 0)
     {
         have_window = 1;
         ret = api.attach_window(window, player);
     }
+    /* a PiP without a place yet must not cover the main picture: hidden until there is one */
     if (ret == 0)
-        ret = api.enable_window(window, 1);
+        ret = api.enable_window(window, !pip || placed);
+    window_shown = !pip || placed;
     if (ret != 0)
     {
         av_log_line("window failed: 0x%x", (unsigned)ret);
@@ -983,13 +1013,23 @@ static void *window_follow(void *unused)
         int32_t rect[4];
         video_info_t info;
         int conversion = -1;
+        const int second = 0 == tick++ % 10;
+        int placed;
 
-        if (0 == tick++ % 10 && decoder_video_info(&info))
+        if (second && decoder_video_info(&info))
             conversion = aspect_conversion(&info);
-        window_position(rect);
+        placed = window_position(rect);
 
         pthread_mutex_lock(&lock);
-        if (have_window)
+        if (have_window && pip)
+        {
+            if (placed != window_shown && 0 == api.enable_window(window, placed))
+                window_shown = placed;
+            /* above the main picture, also when that one is started later */
+            if (second && api.window_zorder)
+                api.window_zorder(window, ZORDER_MOVETOP);
+        }
+        if (have_window && (!pip || placed))
         {
             window_attr_t wanted = window_attr;
 

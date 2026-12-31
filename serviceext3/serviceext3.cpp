@@ -1109,8 +1109,6 @@ void eServiceExt3::launch()
 		{ "config.misc.ext3_mp3_swdec", "-m", false },
 		{ "config.misc.ext3_wma_swdec", "-w", false },
 		{ "config.misc.ext3_downmix", "-s", false },
-		/* HiSilicon only: the player ignores it on other boxes */
-		{ "config.misc.ext3_hisi_avplay", "--hisi-avplay", false },
 		{ "config.misc.ext3_lpcm_injection", "-l", false },
 		{ "config.misc.ext3_no_pcm_resampling", "-r", false },
 		/* hd audio the box cannot pass through or decode: transcoded to (E-)AC-3 */
@@ -1134,6 +1132,9 @@ void eServiceExt3::launch()
 		else if (eConfigManager::getConfigBoolValue(options[i].key, false))
 			args.push_back(options[i].flag);
 	}
+	/* HiSilicon only (the player ignores it on other boxes), picture in picture included */
+	if (eConfigManager::getConfigBoolValue("config.misc.ext3_hisi_avplay", false))
+		args.push_back("--hisi-avplay");
 	/* the DTS / DTS-HD and TrueHD transcoding of the audio menu (config.av.*_playback, as servicemp3 follows it): "ac3"
 	 * to Dolby Digital, "eac3" to Dolby Digital + (the player falls back to Dolby Digital when FFmpeg has no E-AC-3
 	 * encoder), unless the own options of the player are on for the same codec */
