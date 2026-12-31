@@ -7,6 +7,7 @@ from Components.config import config, ConfigSelection, ConfigSelectionNumber, Co
 from Components.ConfigList import ConfigListScreen
 from Components.Label import Label
 from Components.Sources.StaticText import StaticText
+from Components.SystemInfo import BoxInfo
 from Navigation import Navigation
 from Plugins.Plugin import PluginDescriptor
 from Screens.MessageBox import MessageBox
@@ -23,6 +24,7 @@ config.misc.ext3_mp3_swdec = ConfigYesNo(default=False)
 config.misc.ext3_wma_swdec = ConfigYesNo(default=False)
 config.misc.ext3_downmix = ConfigYesNo(default=False)
 config.misc.ext3_lpcm_injection = ConfigYesNo(default=False)
+config.misc.ext3_hisi_avplay = ConfigYesNo(default=False)
 config.misc.ext3_no_pcm_resampling = ConfigYesNo(default=False)
 config.misc.ext3_dts_ac3 = ConfigYesNo(default=False)
 config.misc.ext3_truehd_ac3 = ConfigYesNo(default=False)
@@ -54,6 +56,10 @@ SETTINGS = (
 	(_("One connection for playback and recording"), config.recording.iptv_single_connection),
 	(_("Write player log to /tmp/ffplayer.log"), config.misc.ext3_debug),
 )
+
+# experimental: MPEG-2, H.264, HEVC, MPEG-4 and audio only, audio as PCM, not with passthrough
+if BoxInfo.getItem("HasHiSi"):
+	SETTINGS += ((_("HiSilicon AVPLAY output (experimental)"), config.misc.ext3_hisi_avplay),)
 
 # Importing the module registers service type 5002.
 try:

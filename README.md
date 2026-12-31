@@ -68,6 +68,11 @@ OpenPLi enigma2 lacks some things the built in version uses:
 * Picture in picture is implemented in the service, but depends on the image
   calling `setTarget()` for 5002; not checked on OpenPLi.
 
+On HiSilicon receivers the settings have an experimental "HiSilicon AVPLAY
+output": playback through the AVPLAY interface of the SDK instead of the DVB
+devices (MPEG-2, H.264, HEVC, MPEG-4 and audio only, audio as PCM, not with
+audio passthrough). It adds slow motion.
+
 The FFmpeg of OpenPLi has no E-AC3 encoder enabled, so the "to E-AC3" options
 fall back to AC3.
 
