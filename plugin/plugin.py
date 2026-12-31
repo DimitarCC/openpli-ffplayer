@@ -57,7 +57,7 @@ SETTINGS = (
 	(_("Write player log to /tmp/ffplayer.log"), config.misc.ext3_debug),
 )
 
-# experimental: MPEG-2, H.264, HEVC, MPEG-4 and audio only, audio as PCM, not for the main picture with passthrough
+# experimental: MPEG-2, H.264, HEVC, MPEG-4 and audio only, audio as PCM or passed through
 if BoxInfo.getItem("HasHiSi"):
 	SETTINGS += ((_("HiSilicon AVPLAY output (experimental)"), config.misc.ext3_hisi_avplay),)
 

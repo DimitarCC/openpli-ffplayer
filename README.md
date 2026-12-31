@@ -70,9 +70,10 @@ OpenPLi enigma2 lacks some things the built in version uses:
 
 On HiSilicon receivers the settings have an experimental "HiSilicon AVPLAY
 output": playback through the AVPLAY interface of the SDK instead of the DVB
-devices (MPEG-2, H.264, HEVC, MPEG-4 and audio only, audio as PCM, not for the
-main picture with audio passthrough; picture in picture included). It adds slow
-motion.
+devices (MPEG-2, H.264, HEVC, MPEG-4 and audio only, picture in picture
+included). Audio is decoded to stereo PCM; with audio passthrough set, AC3,
+E-AC3, DTS and TrueHD are passed through where the box has the decoders. It adds
+slow motion.
 
 The FFmpeg of OpenPLi has no E-AC3 encoder enabled, so the "to E-AC3" options
 fall back to AC3.
