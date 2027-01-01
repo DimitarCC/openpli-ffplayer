@@ -19,6 +19,7 @@
 #include <endian.h>
 #include <fstream>
 #include <sstream>
+#include <thread>
 #include <dirent.h>
 #include <poll.h>
 #include <signal.h>
@@ -235,6 +236,13 @@ std::string extensionOf(const std::string &path)
 	return lower(p.substr(dot + 1));
 }
 
+/* a .ts file, "...x.ts?..." or "...x.ts&...": MPEG-TS has no ClearKey keys, those in its url are for the server, a proxy
+ * that decrypts (on this box under its LAN address too, or on another one) */
+bool isTsUrl(const std::string &url)
+{
+	return extensionOf(url.substr(0, url.find_first_of("?&#"))) == "ts";
+}
+
 std::string fileDirName(const std::string &p) { size_t s = p.rfind('/'); return s == std::string::npos ? "." : p.substr(0, s); }
 std::string fileBaseName(const std::string &p) { size_t s = p.rfind('/'); return s == std::string::npos ? p : p.substr(s + 1); }
 
@@ -329,6 +337,74 @@ const char *playerOptionFor(const std::string &name)
 	return NULL;
 }
 
+/* a KID or key as 32 hex digits if it is one of these with "0x" or in the UUID form, else as it is */
+std::string plainKey(const std::string &in)
+{
+	std::string k = startsWith(in, "0x") || startsWith(in, "0X") ? in.substr(2) : in;
+	k.erase(std::remove(k.begin(), k.end(), '-'), k.end());
+	return isHex32(k) ? lower(k) : in;
+}
+
+/* The options of serviceapp after the "#" of a url, so that its bouquets play here too: "sapp_key=KID:KEY,..." (hex,
+ * UUID or base64), "sapp_5", "sapp_6", "sapp_7" (the keys without KID), "sapp_ffmpeg_option=name=value" and
+ * "sapp_audio_id" (index of the audio track to start with). Every "sapp_" name is for a player: true, also if this one
+ * has no such option, and it does not go to the server. */
+bool serviceappOption(const std::string &name, const std::string &raw, std::vector<std::string> &args)
+{
+	if (!startsWith(name, "sapp_"))
+		return false;
+	std::string value;
+	if (!percentDecode(raw, value) || value.empty())
+		return true;
+	if (name == "sapp_audio_id")
+	{
+		if (value.size() < 4 && value.find_first_not_of("0123456789") == std::string::npos)
+		{
+			args.push_back("-t");
+			args.push_back(value);
+		}
+	}
+	else if (name == "sapp_5" || name == "sapp_6" || name == "sapp_7")
+	{
+		args.push_back(std::string("-") + name[5]);
+		args.push_back(plainKey(value));
+	}
+	else if (name == "sapp_ffmpeg_option")
+	{
+		size_t eq = value.find('=');
+		if (eq != std::string::npos && eq > 0)
+		{
+			args.push_back("-f");
+			args.push_back(value);
+		}
+	}
+	else if (name == "sapp_key")
+	{
+		size_t i = 0;
+		while (i < value.size())
+		{
+			size_t e = std::min(value.find_first_of(",;", i), value.size());
+			std::string pair = value.substr(i, e - i);
+			i = e + 1;
+			size_t sep = pair.find(':');
+			if (sep == std::string::npos || sep == 0 || sep + 1 == pair.size())
+				continue;
+			args.push_back("--key");
+			args.push_back(plainKey(pair.substr(0, sep)) + ":" + plainKey(pair.substr(sep + 1)));
+		}
+	}
+	return true;
+}
+
+/* the value of an option of the player in args, NULL if it is not there */
+const std::string *playerArg(const std::vector<std::string> &args, const char *option)
+{
+	for (size_t i = 0; i + 1 < args.size(); i += 2)
+		if (args[i] == option)
+			return &args[i + 1];
+	return NULL;
+}
+
 /* takes the player parameters out of the url itself ("...mpd&cenc_decryption_key=..." or "?name=value&...") */
 void extractUrlPlayerOptions(std::string &url, std::vector<std::string> &extra)
 {
@@ -402,6 +478,23 @@ void extractUrlPlayerOptions(std::string &url, std::vector<std::string> &extra)
 	}
 }
 
+/* the end of the item at i after the "#" of a url: "&", or another "#" when a "name=" follows it ("#a=1#User-Agent=x",
+ * as servicemp3 has it; the "#" in "Referer=http://host/#/live" is part of the value) */
+size_t fragmentItemEnd(const std::string &s, size_t i)
+{
+	for (; (i = s.find_first_of("&#", i)) != std::string::npos; ++i)
+	{
+		if (s[i] == '&')
+			return i;
+		size_t e = i + 1;
+		while (e < s.size() && (isalnum((unsigned char)s[e]) || s[e] == '-' || s[e] == '_'))
+			++e;
+		if (e > i + 1 && e < s.size() && s[e] == '=')
+			return i;
+	}
+	return std::string::npos;
+}
+
 void parsePath(const std::string &path, std::string &url, std::string &useragent, std::string &headers, std::vector<std::string> *playerArgs = NULL)
 {
 	useragent = "Enigma2 Mediaplayer";
@@ -414,19 +507,19 @@ void parsePath(const std::string &path, std::string &url, std::string &useragent
 	if (pos == std::string::npos || !isHttp(p))
 	{
 		url = p;
-		if (playerArgs && isHttp(url) && !isLoopbackUrl(url))
+		if (playerArgs && isHttp(url) && !isLoopbackUrl(url) && !isTsUrl(url))
 			extractUrlPlayerOptions(url, *playerArgs);
 		return;
 	}
 	url = p.substr(0, pos);
 	const bool proxy = isLoopbackUrl(url); /* a local proxy: pass it everything untouched */
-	if (playerArgs && !proxy)
+	if (playerArgs && !proxy && !isTsUrl(url))
 		extractUrlPlayerOptions(url, *playerArgs);
 	std::string extra = p.substr(pos + 1);
 	size_t i = 0;
 	while (i < extra.size())
 	{
-		size_t amp = extra.find('&', i);
+		size_t amp = fragmentItemEnd(extra, i);
 		std::string item = extra.substr(i, amp == std::string::npos ? std::string::npos : amp - i);
 		i = amp == std::string::npos ? extra.size() : amp + 1;
 		size_t eq = item.find('=');
@@ -445,6 +538,9 @@ void parsePath(const std::string &path, std::string &url, std::string &useragent
 				playerArgs->push_back(value);
 			}
 		}
+		/* the start track is for the player with a local proxy too */
+		else if (playerArgs && (!proxy || name == "sapp_audio_id") && serviceappOption(name, value, *playerArgs))
+			;
 		else
 			headers += name + ": " + value + "\r\n"; /* the form ffmpeg and exteplayer3 take */
 	}
@@ -537,7 +633,7 @@ bool shareable(const std::string &path)
 	std::string url, ua, headers;
 	std::vector<std::string> playerArgs;
 	parsePath(path, url, ua, headers, &playerArgs);
-	if (!playerArgs.empty())
+	if (playerArgs.size() > (playerArg(playerArgs, "-t") ? 2 : 0))
 		return false; /* keys and representations are DASH */
 	/* HLS: a recording that started first hands on what it writes */
 	return extensionOf(url) != "mpd";
@@ -905,6 +1001,123 @@ RESULT eStaticServiceExt3Info::getEvent(const eServiceReference &ref, ePtr<eServ
 	return eEPGCache::getInstance()->lookupEventTime(epgref, start_time, evt);
 }
 
+/* ------------------------------------------------------------------ eExt3Resolver */
+
+static const char resolvePrefix[] = "resolve://";
+static const int resolveTimeoutMs = 30000;
+static const size_t resolveMaxOutput = 64 * 1024;
+
+bool eExt3Resolver::wanted(const std::string &path)
+{
+	return startsWith(path, resolvePrefix);
+}
+
+eExt3Resolver::eExt3Resolver(const std::string &path, const sigc::slot<void(const std::string&)> &done)
+	: m_path(path), m_done(done), m_timeout(eTimer::create(eApp)), m_deliver(eTimer::create(eApp))
+{
+	CONNECT(m_timeout->timeout, eExt3Resolver::timeout);
+	CONNECT(m_deliver->timeout, eExt3Resolver::deliver);
+
+	std::vector<std::string> args(1, "/etc/enigma2/script");
+	const std::string params = m_path.substr(sizeof(resolvePrefix) - 1);
+	size_t last = 0, next;
+	while ((next = params.find('|', last)) != std::string::npos)
+	{
+		args.push_back(params.substr(last, next - last));
+		last = next + 1;
+	}
+	args.push_back(params.substr(last));
+	std::vector<const char*> argv;
+	for (size_t i = 0; i < args.size(); ++i)
+		argv.push_back(args[i].c_str());
+	argv.push_back(NULL);
+
+	m_console = new eConsoleAppContainer();
+	CONNECT(m_console->stdoutAvail, eExt3Resolver::gotOutput);
+	CONNECT(m_console->appClosed, eExt3Resolver::scriptClosed);
+	if (access(argv[0], X_OK) || m_console->execute(argv[0], argv.data()) < 0)
+	{
+		eDebug(EXT3_TAG "resolve: cannot run %s", argv[0]);
+		m_deliver->start(0, true);
+	}
+	else
+		m_timeout->start(resolveTimeoutMs, true);
+}
+
+eExt3Resolver::~eExt3Resolver()
+{
+	killScript();
+}
+
+void eExt3Resolver::killScript()
+{
+	const int pid = m_console->getPID();
+	if (pid <= 0)
+		return;
+	m_console->kill();
+	/* the console does not wait for a killed process, it would stay as a zombie */
+	std::thread([pid] { ::waitpid(pid, NULL, 0); }).detach();
+}
+
+void eExt3Resolver::gotOutput(std::pair<const char*, int> data)
+{
+	/* the address is the last line: the end is kept */
+	m_output.append(data.first, data.second);
+	if (m_output.size() > resolveMaxOutput)
+		m_output.erase(0, m_output.size() - resolveMaxOutput);
+}
+
+void eExt3Resolver::scriptClosed(int retval)
+{
+	m_timeout->stop();
+	if (retval)
+		eDebug(EXT3_TAG "resolve: the script ended with %d", retval);
+	else
+	{
+		/* the last line that is not empty; what the script printed before it is not part of the address */
+		size_t end = m_output.find_last_not_of(" \t\r\n");
+		if (end != std::string::npos)
+		{
+			size_t start = m_output.find_last_of("\r\n", end);
+			start = m_output.find_first_not_of(" \t", start == std::string::npos ? 0 : start + 1);
+			m_result = m_output.substr(start, end - start + 1);
+		}
+		if (m_result.empty())
+			eDebug(EXT3_TAG "resolve: the script gave no address");
+		else if (wanted(m_result))
+		{
+			eDebug(EXT3_TAG "resolve: the script gave another resolve:// address, refused");
+			m_result.clear();
+		}
+	}
+	/* not from here: the receiver may delete this object, and the console with it */
+	m_deliver->start(0, true);
+}
+
+void eExt3Resolver::timeout()
+{
+	eDebug(EXT3_TAG "resolve: the script still runs after %d s, stopped", resolveTimeoutMs / 1000);
+	killScript();
+	m_deliver->start(0, true);
+}
+
+void eExt3Resolver::deliver()
+{
+	std::string path = m_result;
+	if (!path.empty())
+	{
+		/* what the reference has behind '#' (headers, keys, sapp_ options) and as &suburi= is for the address too, unless
+		 * the script gave its own */
+		size_t sub = m_path.find("&suburi="), hash = m_path.find('#');
+		if (hash != std::string::npos && (sub == std::string::npos || hash < sub) && path.find('#') == std::string::npos)
+			path.insert(std::min(path.find("&suburi="), path.size()), m_path.substr(hash, sub == std::string::npos ? sub : sub - hash));
+		if (sub != std::string::npos && path.find("&suburi=") == std::string::npos)
+			path += m_path.substr(sub);
+	}
+	sigc::slot<void(const std::string&)> done = m_done;
+	done(path); /* may delete this object */
+}
+
 eAutoInitPtr<eServiceFactoryExt3> init_eServiceFactoryExt3(eAutoInitNumbers::service + 1, "eServiceFactoryExt3");
 
 /* ------------------------------------------------------------------ eServiceExt3 */
@@ -922,17 +1135,15 @@ struct PlayerThreadArgs
 }
 
 eServiceExt3::eServiceExt3(const eServiceReference &ref)
-	: m_ref(ref), m_pump(eApp, 1), m_link(NULL), m_thread(NULL), m_state(new eExt3ThreadState()),
+	: m_ref(ref), m_path(ref.path), m_pump(eApp, 1), m_link(NULL), m_thread(NULL), m_state(new eExt3ThreadState()),
 	  m_started(false), m_playing(false), m_paused(false), m_stopped(false), m_eof_sent(false),
 	  m_wind(0), m_wind_jumps(false), m_trick_ok(false), m_avplay(false), m_slow(0),
 	  m_width(-1), m_height(-1), m_framerate(-1), m_progressive(-1), m_gamma(-1), m_pip_decoder(-1), m_length_ms(0), m_pos_ms(0), m_pos_stamp_us(0), m_pos_valid(false), m_tick(0),
 	  m_audio_current_id(-1), m_audio_pending_id(-1), m_audio_pending_until_us(0), m_stored_audio(-1), m_audio_restored(false), m_subs_ready(false), m_sub_current(-1), m_sub_cached(-1), m_subtitle_widget(NULL), m_text_shown_start(-1),
-	  m_ac3_delay(0), m_pcm_delay(0), m_cuesheet_changed(false)
+	  m_ac3_delay(0), m_pcm_delay(0), m_cuesheet_changed(false), m_audio_channel(STEREO), m_buffer_percent(-1),
+	  m_buffering(false), m_play_started(false), m_buffer_pos_ms(-1), m_buffer_since_us(0), m_buffer_event_us(0)
 {
-	size_t pos = ref.path.find("&suburi=");
-	if (pos != std::string::npos)
-		m_suburi = ref.path.substr(pos + 8);
-	parsePath(ref.path, m_url, m_useragent, m_headers, &m_player_args);
+	setPath(ref.path);
 
 	/* the tracks chosen for this stream the last time, kept with the other iptv services (as eServiceMP3 does) */
 	{
@@ -941,7 +1152,9 @@ eServiceExt3::eServiceExt3(const eServiceReference &ref)
 		for (std::vector<eIPTVDBItem>::iterator it = iptv.begin(); it != iptv.end(); ++it)
 			if (!it->s_ref.empty() && sref.find(it->s_ref) != std::string::npos)
 			{
-				m_stored_audio = it->ampeg_pid;
+				/* a track given with the url (sapp_audio_id) comes first, as in serviceapp */
+				if (!playerArg(m_player_args, "-t"))
+					m_stored_audio = it->ampeg_pid;
 				m_sub_cached = it->subtitle_pid;
 				eTrace(EXT3_TAG "remembered tracks of this service: audio %d, subtitle %d", m_stored_audio, m_sub_cached);
 				break;
@@ -1039,10 +1252,57 @@ RESULT eServiceExt3::start()
 	emit(evUpdatedEventInfo);
 	emit(evStart);
 	emit(evCuesheetChanged);
+	if (isNetworkStream())
+		startBuffering();
+	findExternalSubtitles();
+	rebuildSubtitleList();
+	if (eExt3Resolver::wanted(m_ref.path))
+		resolve();
+	else
+		launch();
+	return 0;
+}
+
+void eServiceExt3::setPath(const std::string &path)
+{
+	m_path = path;
+	m_suburi.clear();
+	m_player_args.clear();
+	size_t pos = path.find("&suburi=");
+	if (pos != std::string::npos)
+		m_suburi = path.substr(pos + 8);
+	parsePath(path, m_url, m_useragent, m_headers, &m_player_args);
+}
+
+/* resolve://: the player starts when the script has given the address (resolved) */
+void eServiceExt3::resolve()
+{
+	eTrace(EXT3_TAG "asking the script for the address of %s", m_ref.path.c_str());
+	m_resolver.reset(new eExt3Resolver(m_ref.path, sigc::mem_fun(*this, &eServiceExt3::resolved)));
+}
+
+void eServiceExt3::resolved(const std::string &path)
+{
+	m_resolver.reset();
+	if (m_stopped)
+		return;
+	if (path.empty())
+	{
+		m_error_message = "Resolving the stream address failed";
+		m_eof_sent = true;
+		/* the first one shows the message (sUser+12); it may stop this service */
+		ePtr<eServiceExt3> self(this);
+		emit(evUser + 12);
+		if (!m_stopped)
+			emit(evEOF);
+		return;
+	}
+	setPath(path);
+	if (playerArg(m_player_args, "-t"))
+		m_stored_audio = -1;
 	findExternalSubtitles();
 	rebuildSubtitleList();
 	launch();
-	return 0;
 }
 
 void eServiceExt3::launch()
@@ -1053,7 +1313,7 @@ void eServiceExt3::launch()
 	/* the url a recording of it serves on a loopback port: one connection to the provider for both */
 	std::string url = m_url;
 	bool shared = false;
-	if (shareable(m_ref.path))
+	if (shareable(m_path))
 	{
 		std::string s = eSharedStream::urlFor(m_ref.path);
 		if (!s.empty())
@@ -1094,12 +1354,44 @@ void eServiceExt3::launch()
 	else
 	{
 	/* bitmap subtitles (DVB, PGS) are decoded by the player and come back as bitmaps, the directory only turns them on */
+	if (m_audio_channel != STEREO)
+	{
+		args.push_back("--audio-channel");
+		args.push_back(std::to_string(m_audio_channel));
+	}
+	/* the picture embedded in a music file, where servicemp3 has it too */
+	args.push_back("--cover");
+	args.push_back("/tmp/.id3coverart");
 	args.push_back("-G");
 	args.push_back("/tmp");
 	args.push_back("-W");
 	args.push_back("1920");
 	args.push_back("-H");
 	args.push_back("1080");
+	}
+	/* how far behind the live edge a live DASH stream starts: 0 leaves it to the demuxer (12 s or more), a value in the
+	 * url (sapp_ffmpeg_option=live_delay=...) comes first */
+	if (extensionOf(m_url) == "mpd" && m_pip_decoder < 0 && !playerArg(m_player_args, "-t"))
+	{
+		/* the player opens only the audio track it starts with: the one that will be selected anyway */
+		const int track = m_audio_restored ? getCurrentTrack() : m_stored_audio;
+		if (track >= 0)
+		{
+			args.push_back("-t");
+			args.push_back(std::to_string(track));
+		}
+	}
+	if (extensionOf(m_url) == "mpd")
+	{
+		const int delay = eConfigManager::getConfigIntValue("config.misc.ext3_dash_live_delay", 0);
+		bool given = false;
+		for (size_t i = 0; i < m_player_args.size(); ++i)
+			given = given || startsWith(m_player_args[i], "live_delay=");
+		if (delay > 0 && !given)
+		{
+			args.push_back("-f");
+			args.push_back("live_delay=" + std::to_string(delay));
+		}
 	}
 	static const struct { const char *key; const char *flag; bool integer; } options[] = {
 		{ "config.misc.ext3_aac_swdec", "-a", true },
@@ -1202,7 +1494,13 @@ void eServiceExt3::restartLive()
 	m_thread = NULL;
 	m_link = NULL;
 	m_state.reset(new eExt3ThreadState());
-	launch();
+	m_playing = false;
+	startBuffering();
+	/* the address of a script may be good for one connection or some time only */
+	if (eExt3Resolver::wanted(m_ref.path))
+		resolve();
+	else
+		launch();
 }
 
 namespace {
@@ -1434,6 +1732,7 @@ RESULT eServiceExt3::stop()
 	if (m_stopped)
 		return 0;
 	m_stopped = true;
+	m_resolver.reset();
 	m_restart_timer->stop();
 	endWinding();
 	saveCuesheet();
@@ -1505,6 +1804,7 @@ void eServiceExt3::gotMessage(const eExt3Msg &m)
 			m_restart_timer->start(1000, true);
 			break;
 		}
+		endBuffering(); /* a stream that could not be opened: no indicator is left behind */
 		if (!m_eof_sent)
 		{
 			m_eof_sent = true;
@@ -1653,11 +1953,17 @@ void eServiceExt3::handleLine(const std::string &line)
 			setAC3Delay(m_ac3_delay);
 			setPCMDelay(m_pcm_delay);
 			send("l\nal\nac\nvc\nsl\nsc\n");
+			m_buffer_since_us = g_get_monotonic_time();
 			emit(evUpdatedInfo);
 			/* serviceapp does it with the first info update, one second after the start of the player */
 			schedulePassthroughFix();
 			emit(evSeekableStatusChanged);
-			emit(evGstreamerPlayStarted);
+			/* a stream: when its position moves, see endBuffering() */
+			if (!m_buffering && !m_play_started)
+			{
+				m_play_started = true;
+				emit(evGstreamerPlayStarted);
+			}
 		}
 	}
 	else if (key == "v_c")
@@ -1873,6 +2179,20 @@ void eServiceExt3::handleLine(const std::string &line)
 		m_pos_ms = v.getInt("ms");
 		m_pos_stamp_us = g_get_monotonic_time();
 		m_pos_valid = true;
+		/* lms: how far the stream has been read */
+		if (!m_wind)
+			updateBuffer(m_pos_ms, v.get("lms") ? (int)(v.getNum("lms") - v.getNum("ms")) : -1);
+	}
+	else if (key == "stall")
+	{
+		/* the position stands: with data read ahead it is not the network */
+		if (!v.getInt("s"))
+			endBuffering();
+		else if (isNetworkStream() && v.getNum("ahead", -1) < 2000)
+		{
+			startBuffering();
+			m_buffer_pos_ms = m_pos_ms;
+		}
 	}
 	else if (key == "m_t")
 	{
@@ -1938,8 +2258,41 @@ void eServiceExt3::handleLine(const std::string &line)
 		eTrace(EXT3_TAG "%s", text.c_str());
 	else if (key == "PLAYBACK_SEEK" || key == "PLAYBACK_SEEK_ABS")
 		eDebug(EXT3_TAG "%s", text.c_str());
+	else if (key == "c_l")
+	{
+		/* the chapters of the file as marks, as servicemp3 does; the start of the file needs none */
+		bool added = false;
+		for (size_t i = 0; m_pip_decoder < 0 && i < v.arr.size(); ++i)
+		{
+			const pts_t where = (pts_t)v.arr[i].getNum("s") * 90;
+			if (where <= 0 || !m_chapter_marks.insert(where).second)
+				continue;
+			bool known = false;
+			auto range = m_cue_entries.equal_range(where);
+			for (auto e = range.first; e != range.second; ++e)
+				known = known || e->second == 2;
+			if (!known)
+			{
+				m_cue_entries.insert(std::make_pair(where, 2u));
+				added = true;
+			}
+		}
+		if (added)
+		{
+			eTrace(EXT3_TAG "%zu chapters", m_chapter_marks.size());
+			emit(evCuesheetChanged);
+		}
+	}
+	else if (key == "cover")
+	{
+		/* {}: there is none */
+		if (!v.getStr("file").empty())
+			emit(evUpdateIDv3Cover);
+	}
+	else if (key == "a_m")
+		eTrace(EXT3_TAG "%s", text.c_str());
 	else if (key == "PLAYBACK_STOP" || key == "s_c" || key == "s_s" || key == "BR" ||
-		key == "EXTENDED" || key == "c_l" || key == "a_m")
+		key == "EXTENDED")
 	{
 	}
 }
@@ -1947,8 +2300,13 @@ void eServiceExt3::handleLine(const std::string &line)
 void eServiceExt3::poll()
 {
 	++m_tick;
+	/* nothing is known while the stream is opened: 0, repeated as the indicator takes no event in its first second */
 	if (!m_playing)
+	{
+		if (m_buffering && m_tick % 5 == 0)
+			reportBuffer(0);
 		return;
+	}
 	send("j\n");
 	/* reads of /proc entries of the video driver: it can hold them for a while, and this is the main thread */
 	if (m_tick == 10 || m_tick == 25 || m_tick == 100)
@@ -2034,6 +2392,71 @@ void eServiceExt3::loadCuesheet()
 }
 
 /* only what was changed with setCutList: a file that was merely read is left as it is */
+/* The buffer level of a stream. It is told only while the stream starts or has run dry: then it is what has been read
+ * ahead of the position, 2 s being full. While it plays it is 100: how far a live stream is ahead is up to the server,
+ * and one that stays 1.5 s ahead is not buffering at 75%. */
+bool eServiceExt3::isNetworkStream() const
+{
+	return m_url.find("://") != std::string::npos && !startsWith(m_url, "file://");
+}
+
+void eServiceExt3::startBuffering()
+{
+	m_buffering = true;
+	m_buffer_pos_ms = -1;
+	m_buffer_since_us = g_get_monotonic_time();
+	m_buffer_event_us = 0;
+	reportBuffer(0);
+}
+
+void eServiceExt3::endBuffering()
+{
+	if (!m_buffering)
+		return;
+	m_buffering = false;
+	reportBuffer(100);
+	if (!m_play_started)
+	{
+		m_play_started = true;
+		emit(evGstreamerPlayStarted);
+	}
+}
+
+void eServiceExt3::updateBuffer(int pos_ms, int ahead_ms)
+{
+	if (!m_buffering)
+		return;
+	if (m_buffer_pos_ms < 0)
+		m_buffer_pos_ms = std::max(pos_ms, 0);
+	/* it plays; or it has enough; or its position never moves */
+	else if (pos_ms > m_buffer_pos_ms || ahead_ms >= 2000 || g_get_monotonic_time() - m_buffer_since_us > 15 * G_USEC_PER_SEC)
+	{
+		endBuffering();
+		return;
+	}
+	reportBuffer(std::min(std::max(ahead_ms, 0) / 20, 99));
+}
+
+void eServiceExt3::reportBuffer(int percent)
+{
+	const gint64 now = g_get_monotonic_time();
+	if (percent < 100 && now - m_buffer_event_us < G_USEC_PER_SEC)
+		return;
+	m_buffer_percent = percent;
+	m_buffer_event_us = now;
+	emit(evBuffering);
+}
+
+/* left or right of a track with a language on each channel; it acts on decoded sound, not on passthrough */
+RESULT eServiceExt3::selectChannel(int i)
+{
+	if (i < LEFT || i > RIGHT || m_pip_decoder >= 0)
+		return -1;
+	m_audio_channel = i;
+	send("am" + std::to_string(i) + "\n"); /* before the start of the player it comes with its options */
+	return 0;
+}
+
 void eServiceExt3::saveCuesheet()
 {
 	if (!m_cuesheet_changed)
@@ -2043,7 +2466,12 @@ void eServiceExt3::saveCuesheet()
 	/* not for a file that is gone (deleted while it played) */
 	if (filename.empty() || ::access(filename.substr(0, filename.size() - 5).c_str(), R_OK))
 		return;
-	if (m_cue_entries.empty())
+	/* the chapters come with the file every time, they are not saved */
+	std::multimap<pts_t, unsigned int> entries;
+	for (std::multimap<pts_t, unsigned int>::const_iterator i = m_cue_entries.begin(); i != m_cue_entries.end(); ++i)
+		if (i->second != 2 || !m_chapter_marks.count(i->first))
+			entries.insert(*i);
+	if (entries.empty())
 	{
 		::unlink(filename.c_str());
 		return;
@@ -2054,7 +2482,7 @@ void eServiceExt3::saveCuesheet()
 		eDebug(EXT3_TAG "cannot write %s: %m", filename.c_str());
 		return;
 	}
-	for (std::multimap<pts_t, unsigned int>::const_iterator i = m_cue_entries.begin(); i != m_cue_entries.end(); ++i)
+	for (std::multimap<pts_t, unsigned int>::const_iterator i = entries.begin(); i != entries.end(); ++i)
 	{
 		unsigned long long where = htobe64(i->first);
 		unsigned int what = htonl(i->second);
@@ -2378,7 +2806,7 @@ int eServiceExt3::getInfo(int w)
 	case sTagBitrate: case sTagNominalBitrate: return fileTagNumber("bitrate", 0);
 	case sTagMinimumBitrate: case sTagMaximumBitrate: case sTagSerial: case sTagEncoderVersion: case sTagCRC:
 		return 0;
-	case sBuffer: return resNA;
+	case sBuffer: return m_buffer_percent;
 	}
 	return iServiceInformation::getInfo(w);
 }
@@ -2519,6 +2947,10 @@ RESULT eServiceExt3::selectTrack(unsigned int i)
 	m_audio_pending_id = m_audio_current_id;
 	m_audio_pending_until_us = g_get_monotonic_time() + 4000000;
 	setCacheEntry(true, (int)i);
+	/* a live stream that is started again keeps this track, not the one given with the url */
+	for (size_t n = 0; n + 1 < m_player_args.size(); n += 2)
+		if (m_player_args[n] == "-t")
+			m_player_args[n + 1] = std::to_string(i);
 	send("a" + std::to_string(m_audio[i].id) + "\n");
 	return 0;
 }
@@ -2839,8 +3271,16 @@ eServiceExt3Record::eServiceExt3Record(const eServiceReference &ref)
 	: m_ref(ref), m_state(stateIdle), m_error(0), m_simulate(false), m_pump(eApp, 1),
 	  m_link(NULL), m_thread(NULL), m_tstate(new eExt3ThreadState())
 {
+	setPath(ref.path);
+	CONNECT(m_pump.recv_msg, eServiceExt3Record::gotMessage);
+}
+
+void eServiceExt3Record::setPath(const std::string &path)
+{
+	m_path = path;
+	m_options.clear();
 	std::vector<std::string> playerArgs;
-	parsePath(ref.path, m_url, m_useragent, m_headers, &playerArgs);
+	parsePath(path, m_url, m_useragent, m_headers, &playerArgs);
 	/* the DASH keys and representations of the url, as options of the demuxer of the recorder (-5 -6 -7 -0 -1 of the player) */
 	for (size_t i = 0; i + 1 < playerArgs.size(); i += 2)
 	{
@@ -2849,6 +3289,8 @@ eServiceExt3Record::eServiceExt3Record(const eServiceReference &ref)
 			f == "-7" ? "cenc_decryption_audio_key" : f == "-0" ? "video_rep_index" : f == "-1" ? "audio_rep_index" : NULL;
 		if (name && playerArgs[i + 1].find('\n') == std::string::npos)
 			m_options += std::string(name) + "=" + playerArgs[i + 1] + "\n";
+		else if (f == "-f" && playerArgs[i + 1].find('\n') == std::string::npos)
+			m_options += playerArgs[i + 1] + "\n"; /* sapp_ffmpeg_option: name=value */
 	}
 	/* the ClearKey keys per KID (--key kid:key of the player): kid=key:kid=key for the DASH (cenc_decryption_keys) and
 	 * MP4 (decryption_keys) demuxers, and for the fMP4 segments of HLS */
@@ -2870,7 +3312,6 @@ eServiceExt3Record::eServiceExt3Record(const eServiceReference &ref)
 			m_options += "seg_format_options=decryption_keys=" + seg + "\n";
 		}
 	}
-	CONNECT(m_pump.recv_msg, eServiceExt3Record::gotMessage);
 }
 
 eServiceExt3Record::~eServiceExt3Record()
@@ -2946,8 +3387,34 @@ RESULT eServiceExt3Record::start(bool simulate)
 		m_event((iRecordableService*)this, evRecordFailed);
 		return -1;
 	}
+	m_state = stateRecording;
+	if (eExt3Resolver::wanted(m_ref.path))
+		m_resolver.reset(new eExt3Resolver(m_ref.path, sigc::mem_fun(*this, &eServiceExt3Record::resolved)));
+	else
+		startThread();
+	return 0;
+}
+
+/* the script of a resolve:// reference has ended */
+void eServiceExt3Record::resolved(const std::string &path)
+{
+	m_resolver.reset();
+	if (m_state != stateRecording)
+		return;
+	if (path.empty())
+	{
+		m_error = 1;
+		m_event((iRecordableService*)this, evRecordFailed);
+		return;
+	}
+	setPath(path);
+	startThread();
+}
+
+void eServiceExt3Record::startThread()
+{
 	m_link = new eExt3Link(&m_pump);
-	if (shareable(m_ref.path))
+	if (shareable(m_path))
 	{
 		/* this recording holds the connection, playback of the same url reads it from a loopback port */
 		m_stream = eSharedStream::create(m_ref.path);
@@ -2967,9 +3434,7 @@ RESULT eServiceExt3Record::start(bool simulate)
 	ta->cb = recordCallback;
 	ta->feed = m_stream ? feedCallback : NULL;
 	ta->feed_context = m_stream.get();
-	m_state = stateRecording;
 	m_thread = g_thread_new("ffrecord", recordThread, ta);
-	return 0;
 }
 
 gpointer eServiceExt3Record::recordThread(gpointer data)
@@ -3032,6 +3497,7 @@ RESULT eServiceExt3Record::stop()
 {
 	if (m_state == stateIdle)
 		return -1;
+	m_resolver.reset();
 	if (m_stream)
 		m_stream->close(); /* playback that used the connection is given its own, the url is free for the next one */
 	if (m_thread)

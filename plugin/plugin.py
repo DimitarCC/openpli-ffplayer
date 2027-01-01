@@ -34,6 +34,8 @@ config.misc.ext3_truehd_eac3 = ConfigYesNo(default=False)
 config.misc.ext3_heaac_aaclc = ConfigYesNo(default=True)
 config.misc.ext3_passthrough_fix = ConfigYesNo(default=False)
 config.misc.ext3_passthrough_fix_delay = ConfigSelectionNumber(min=0, max=5000, stepwidth=100, default=0)
+# seconds behind the live edge a live DASH stream starts, 0: chosen by FFmpeg, at least 12
+config.misc.ext3_dash_live_delay = ConfigSelection(default="0", choices=[("0", _("Automatic"))] + [(str(x), _("%d seconds") % x) for x in (4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 30)])
 config.misc.ext3_debug = ConfigYesNo(default=False)
 config.recording.iptv_single_connection = ConfigYesNo(default=False)
 
@@ -53,13 +55,14 @@ SETTINGS = (
 	(_("Transcode TrueHD to E-AC3"), config.misc.ext3_truehd_eac3),
 	(_("AC3 passthrough fix"), config.misc.ext3_passthrough_fix),
 	(_("AC3 passthrough fix delay (ms)"), config.misc.ext3_passthrough_fix_delay),
+	(_("DASH distance to live"), config.misc.ext3_dash_live_delay),
 	(_("One connection for playback and recording"), config.recording.iptv_single_connection),
 	(_("Write player log to /tmp/ffplayer.log"), config.misc.ext3_debug),
 )
 
-# experimental: MPEG-2, H.264, HEVC, MPEG-4 and audio only, audio as PCM or passed through
+# MPEG-2, H.264, HEVC, MPEG-4 and audio only, audio as PCM or passed through; live and HLS streams use the DVB devices
 if BoxInfo.getItem("HasHiSi"):
-	SETTINGS += ((_("HiSilicon AVPLAY output (experimental)"), config.misc.ext3_hisi_avplay),)
+	SETTINGS += ((_("HiSilicon AVPLAY output"), config.misc.ext3_hisi_avplay),)
 
 # Importing the module registers service type 5002.
 try:

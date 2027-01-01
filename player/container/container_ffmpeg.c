@@ -123,6 +123,7 @@ static pthread_mutex_t seek_mutex = PTHREAD_MUTEX_INITIALIZER;
 typedef int32_t (*UpdateTracksFn)(Context_t *context, char *filename, int32_t initial, int32_t wait);
 static UpdateTracksFn tracksUpdatePending = NULL;
 static UpdateTracksFn lateAudioUpdate = NULL;
+static UpdateTracksFn dashTracksUpdate = NULL;
 
 static pthread_t PlayThread;
 /* 1 from before pthread_create() of the play thread until the thread clears
@@ -1060,6 +1061,111 @@ static int32_t select_dash_audio(Track_t *tracks, int32_t count, int32_t first)
                       tracks[best].Id, tracks[best].channels, dash_audio_bandwidth(tracks[best].stream),
                       tracks[first].Id);
     return best;
+}
+
+/* DASH: the demuxer lists the representations from the manifest and opens
+ * only those that are selected (dash_open_on_demand). Every one that is
+ * opened costs two requests, one after the other, before the start: with all
+ * qualities and languages of a channel that is seconds. An FFmpeg without
+ * the option opens all, as with dashOpenAll. */
+static int32_t g_start_audio_track = -1; /* -t: index in the list of tracks */
+static int32_t dashOpenAll;
+static const AVStream *dashStartAudio;
+
+void start_audio_track_set(int32_t index)
+{
+    g_start_audio_track = index;
+}
+
+static int dash_not_opened(const AVStream *stream)
+{
+    return av_dict_get(stream->metadata, "dash_on_demand", NULL, 0) != NULL;
+}
+
+static char* Codec2Encoding(int32_t codec_id, int32_t media_type, uint8_t *extradata, int extradata_size, int profile, int32_t *version);
+static int AudioTranscoderTarget(AVStream *stream, const char *encoding);
+static int stream_track_id(const AVFormatContext *av, const AVStream *stream);
+
+/* the audio stream to start with: the track of -t, else the one
+ * select_dash_audio() takes, by what the manifest says */
+static AVStream *dash_start_audio(AVFormatContext *av)
+{
+    Track_t *tracks = calloc(av->nb_streams ? av->nb_streams : 1, sizeof(*tracks));
+    AVStream *stream = NULL;
+    int32_t count = 0, best = 0;
+    unsigned int i;
+
+    if (!tracks)
+        return NULL;
+    for (i = 0; i < av->nb_streams; i++)
+    {
+        AVStream *st = av->streams[i];
+        AVCodecParameters *par = get_codecpar(st);
+        AVDictionaryEntry *lang = av_dict_get(st->metadata, "language", NULL, 0);
+        int32_t version = 0;
+        const char *encoding;
+
+        if (par->codec_type != AVMEDIA_TYPE_AUDIO)
+            continue;
+        encoding = Codec2Encoding((int32_t)par->codec_id, (int32_t)par->codec_type, (uint8_t *)par->extradata,
+                                  (int)par->extradata_size, (int)par->profile, &version);
+        if (!encoding)
+            continue;
+        tracks[count].stream = st;
+        tracks[count].Id = stream_track_id(av, st);
+        tracks[count].Name = lang ? lang->value : "und";
+        tracks[count].channels = par->ch_layout.nb_channels;
+        tracks[count].transcode = AudioTranscoderTarget(st, encoding);
+        tracks[count].inject_as_pcm = !tracks[count].transcode &&
+            (!strncmp(encoding, "A_IPCM", 6) || !strncmp(encoding, "A_LPCM", 6));
+        count++;
+    }
+    if (count)
+    {
+        best = g_start_audio_track >= 0 && g_start_audio_track < count ?
+            g_start_audio_track : select_dash_audio(tracks, count, 0);
+        stream = tracks[best].stream;
+    }
+    free(tracks);
+    return stream;
+}
+
+/* after the open: selects the video and the audio to start with, the only
+ * ones that are opened. 0 when the demuxer has opened all. */
+static int dash_select_start(AVFormatContext *av, int audio)
+{
+    AVStream *start;
+    int video;
+    unsigned int i;
+
+    dashStartAudio = NULL;
+    for (i = 0; i < av->nb_streams && !dash_not_opened(av->streams[i]); i++)
+        ;
+    if (i == av->nb_streams)
+        return 0;
+    video = select_dash_video(av);
+    dashStartAudio = start = audio ? dash_start_audio(av) : NULL;
+    for (i = 0; i < av->nb_streams; i++)
+    {
+        AVStream *st = av->streams[i];
+        enum AVMediaType type = get_codecpar(st)->codec_type;
+        if (type == AVMEDIA_TYPE_VIDEO)
+            st->discard = (int)i == video ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+        else if (type == AVMEDIA_TYPE_AUDIO)
+            st->discard = st == start ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+    }
+    ffmpeg_err("DASH: %u streams listed, opened: video %d, audio %d\n", av->nb_streams,
+               video, start ? start->index : -1);
+    return 1;
+}
+
+/* after the stream info: what was selected gave no packet, or its real
+ * parameters make the player take another video */
+static int dash_start_failed(AVFormatContext *av)
+{
+    int video = select_dash_video(av);
+    return (video >= 0 && dash_not_opened(av->streams[video])) ||
+           (dashStartAudio && dash_not_opened(dashStartAudio));
 }
 
 static int subtitle_is_forced(AVStream *stream)
@@ -4931,6 +5037,36 @@ static int AudioTranscoderProcess(AudioTranscoder_t *state, Context_t *context, 
 
 #include "drm_key_ffmpeg.c"
 
+/* The first packet of an audio track that was only listed until now (an audio
+ * switch): its stream has the real parameters since this read, the track gets
+ * its header and decoder from them. Called with the lock of the read held. */
+static void dash_track_opened(Context_t *context, AVStream *stream)
+{
+    Track_t *track = NULL;
+    char encoding[32];
+    int transcode, inject;
+
+    if (get_codecpar(stream)->codec_type != AVMEDIA_TYPE_AUDIO || dash_not_opened(stream) ||
+        context->manager->audio->Command(context, MANAGER_GET_TRACK, &track) < 0 ||
+        !track || !track->manifest_only || track->stream != stream)
+        return;
+    snprintf(encoding, sizeof(encoding), "%s", track->Encoding ? track->Encoding : "");
+    transcode = track->transcode;
+    inject = track->inject_as_pcm;
+    releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+    dashTracksUpdate(context, context->playback->uri, 0, 1);
+    track = NULL;
+    if (context->manager->audio->Command(context, MANAGER_GET_TRACK, &track) >= 0 && track &&
+        (transcode != track->transcode || inject != track->inject_as_pcm ||
+         strcmp(encoding, track->Encoding ? track->Encoding : "")) && context->output->audio)
+    {
+        /* the output was set up for what the manifest said */
+        ffmpeg_err("DASH: audio track %d is %s, not %s\n", track->Id, track->Encoding, encoding);
+        context->output->audio->Command(context, OUTPUT_SWITCH, "audio");
+    }
+    getMutex(__FILE__, __FUNCTION__,__LINE__);
+}
+
 static void FFMPEGThread(Context_t *context)
 {
     char *lastRadioMessage[IPTV_AV_CONTEXT_MAX_NUM] = {NULL, NULL};
@@ -5647,6 +5783,9 @@ static void FFMPEGThread(Context_t *context)
             {
                 startAudio = 1;
             }
+
+            if (dashTracksUpdate && cAVIdx == 0 && !replayed)
+                dash_track_opened(context, avContextTab[0]->streams[packet.stream_index]);
 
             multiContextLastPts[cAVIdx] = doCalcPts(avContextTab[cAVIdx]->start_time,
                 avContextTab[cAVIdx]->streams[packet.stream_index]->time_base, packet.pts);
@@ -7279,6 +7418,112 @@ static int open_input_retrying(Context_t *context, int32_t AVIdx, const char *fi
     return err;
 }
 
+/* MP4: FFmpeg gives the packets of audio and video in step and jumps in the file for it when they are stored more than
+ * one second apart. Over HTTP a jump is a request, so such a file can play as a slideshow. Read in the order of the
+ * file ("interleaved_read" 0) there are no jumps; the decoders then hold what one stream is ahead of the other. The index
+ * of the file tells how far that is, and the file order is taken when they can hold it. */
+#define FILE_ORDER_MAX_SKEW_S     10
+#define FILE_ORDER_MAX_SKEW_BYTES (8 * 1024 * 1024)
+
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(59, 17, 100)
+/* the farthest the two streams get apart when the file is read from front to end, in seconds; -1: not known */
+static double mov_stream_skew(AVStream *video, AVStream *audio)
+{
+    int nv = avformat_index_get_entries_count(video);
+    int na = avformat_index_get_entries_count(audio);
+    int i = 0, j = 0;
+    int64_t posv = -1, posa = -1;
+    double tv, ta, skew = 0;
+
+    if (nv <= 0 || na <= 0)
+        return -1;
+    tv = avformat_index_get_entry(video, 0)->timestamp * av_q2d(video->time_base);
+    ta = avformat_index_get_entry(audio, 0)->timestamp * av_q2d(audio->time_base);
+    while (i < nv && j < na)
+    {
+        const AVIndexEntry *v = avformat_index_get_entry(video, i);
+        const AVIndexEntry *a = avformat_index_get_entry(audio, j);
+        double diff;
+
+        /* a stream that is not stored in the order it plays cannot be judged this way */
+        if (v->pos < posv || a->pos < posa)
+            return -1;
+        if (v->pos < a->pos)
+        {
+            posv = v->pos;
+            tv = v->timestamp * av_q2d(video->time_base);
+            i++;
+        }
+        else
+        {
+            posa = a->pos;
+            ta = a->timestamp * av_q2d(audio->time_base);
+            j++;
+        }
+        diff = tv > ta ? tv - ta : ta - tv;
+        if (diff > skew)
+            skew = diff;
+    }
+    return skew;
+}
+
+static void mov_read_in_file_order(AVFormatContext *ic, const char *filename)
+{
+    AVStream *video = NULL;
+    double skew = 0, duration, limit = FILE_ORDER_MAX_SKEW_S;
+    int64_t size;
+    int n, audios = 0;
+    unsigned int i;
+
+    /* local files: a jump costs nothing there */
+    if (!ic || !ic->iformat || !strstr(ic->iformat->name, "mp4") || !strstr(filename, "://") ||
+        !strncmp(filename, "file://", 7) || av_dict_get(g_avio_opts, "interleaved_read", NULL, 0))
+        return;
+
+    for (i = 0; i < ic->nb_streams && !video; i++)
+    {
+        if (get_codecpar(ic->streams[i])->codec_type == AVMEDIA_TYPE_VIDEO &&
+            !(ic->streams[i]->disposition & AV_DISPOSITION_ATTACHED_PIC))
+            video = ic->streams[i];
+    }
+    if (!video || ic->duration == AV_NOPTS_VALUE || ic->duration <= 0)
+        return;
+
+    /* a fragmented file has only the start of its index here */
+    duration = (double)ic->duration / AV_TIME_BASE;
+    n = avformat_index_get_entries_count(video);
+    if (n <= 0 || (avformat_index_get_entry(video, n - 1)->timestamp -
+                   avformat_index_get_entry(video, 0)->timestamp) * av_q2d(video->time_base) < duration * 0.9)
+        return;
+
+    /* every audio track: another one can be selected while it plays */
+    for (i = 0; i < ic->nb_streams; i++)
+    {
+        double s;
+
+        if (get_codecpar(ic->streams[i])->codec_type != AVMEDIA_TYPE_AUDIO)
+            continue;
+        s = mov_stream_skew(video, ic->streams[i]);
+        if (s < 0)
+            return;
+        if (s > skew)
+            skew = s;
+        audios++;
+    }
+    if (!audios)
+        return;
+
+    /* high bit rates: less time, the buffers of the decoders are counted in bytes */
+    size = ic->pb ? avio_size(ic->pb) : -1;
+    if (size > 0 && FILE_ORDER_MAX_SKEW_BYTES / (size / duration) < limit)
+        limit = FILE_ORDER_MAX_SKEW_BYTES / (size / duration);
+
+    n = skew > 1.0 && skew <= limit && av_opt_set_int(ic, "interleaved_read", 0, AV_OPT_SEARCH_CHILDREN) >= 0;
+    log_write(LOG_TIME != 0, "[ffmpeg] mp4: audio and video up to %.1f s apart (limit for file order %.1f s), %s\n",
+              skew, limit, n ? "read in the order of the file" : "read as FFmpeg does");
+}
+#endif
+
 int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uint64_t fileSize, char *moovAtomFile, uint64_t moovAtomOffset, int32_t AVIdx)
 {
     int32_t err = 0;
@@ -7680,6 +7925,10 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
     pavio_opts = &avio_opts;
 
     av_dict_set(&avio_opts, "dash_subtitle_default_discard", "1", 0);
+    /* the PCM export needs the decoder of every track at the start */
+    int dash_on_demand = 0;
+    if (AVIdx == 0 && !dashOpenAll && !pcm_audio_export_enabled && g_sel_program_id <= 0)
+        av_dict_set(&avio_opts, "dash_open_on_demand", "1", 0);
     drm_key_prepare(avContextTab[AVIdx], &avio_opts);
     /* http only (limit 0 otherwise). With reconnect=1 one read of a server
      * that went silent is retried by http.c for more than three minutes,
@@ -7743,8 +7992,13 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
     }
 
     if (AVIdx == 0)
+    {
         context->playback->isDash = avContextTab[0]->iformat &&
             !strcmp(avContextTab[0]->iformat->name, "dash");
+        dashStartAudio = NULL;
+        if (context->playback->isDash)
+            dash_on_demand = dash_select_start(avContextTab[0], pip_decoder <= 0);
+    }
 
     //ffmpeg5: error: assignment of member 'flags' in read-only object -> so commented out next line
     //avContextTab[AVIdx]->iformat->flags |= AVFMT_SEEK_TO_PTS;
@@ -7789,6 +8043,43 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
     mpegts_latm_codec_fix(avContextTab[AVIdx]);
     send_file_tags(avContextTab[AVIdx]);
 
+    /* The DVB devices instead of HiSilicon AVPLAY, whatever the setting says, for live streams (they play without
+     * sound and freeze through AVPLAY) and for video AVPLAY does not take. Decided here, before the first track asks
+     * which output it is for: audio chosen for AVPLAY does not play on the DVB devices. All HLS counts as live: the
+     * demuxer gives a running EVENT playlist a duration, as it does a finished one. */
+    if (AVIdx == 0 && HisiAvPlayWanted())
+    {
+        AVFormatContext *av = avContextTab[AVIdx];
+        const char *why = NULL;
+        unsigned int i;
+
+        if (strstr(filename, "://") && strncmp(filename, "file://", 7) &&
+            (context->playback->isTSLiveMode || av->duration == AV_NOPTS_VALUE || av->duration <= 0 ||
+             is_hls_input(av)))
+            why = "live stream or HLS";
+        for (i = 0; !why && i < av->nb_streams; i++)
+        {
+            AVStream *st = av->streams[i];
+            int32_t version = 0;
+            const char *encoding;
+
+            if (get_codecpar(st)->codec_type != AVMEDIA_TYPE_VIDEO || (st->disposition & AV_DISPOSITION_ATTACHED_PIC))
+                continue;
+            encoding = VideoCodec2Encoding((int32_t)get_codecpar(st)->codec_id, &version);
+            if (!HisiAvPlayTakesVideo(encoding))
+                why = "video codec AVPLAY does not take";
+            break;
+        }
+        if (why)
+        {
+            HisiAvPlayRequest(0);
+            log_write(0, "[ffmpeg] %s: DVB devices instead of AVPLAY\n", why);
+        }
+    }
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(59, 17, 100)
+    mov_read_in_file_order(avContextTab[AVIdx], filename);
+#endif
+
 #ifdef USE_CUSTOM_IO
     /* opened: from here on the plain read function, as without the wait */
     if (avContextTab[AVIdx] != NULL && avContextTab[AVIdx]->pb != NULL &&
@@ -7799,10 +8090,16 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
 #endif
 
     /* The demuxer took hls_quality_mode and the one variant it opened has no
-     * picture here: open the input once more with all variants. */
-    if (hls_preselect && hls_preselection_without_writer(avContextTab[AVIdx]))
+     * picture here: open the input once more with all variants. The same for
+     * DASH when a representation selected from the manifest cannot be read. */
+    int dash_all = dash_on_demand && !PlaybackDieNow(0) && dash_start_failed(avContextTab[AVIdx]);
+    if (dash_all || (hls_preselect && hls_preselection_without_writer(avContextTab[AVIdx])))
     {
-        ffmpeg_printf(1, "no writer for the video of the preselected variant, opening all variants\n");
+        if (dash_all)
+            ffmpeg_err("DASH: a selected stream could not be read, opening all\n");
+        else
+            ffmpeg_printf(1, "no writer for the video of the preselected variant, opening all variants\n");
+        dashStartAudio = NULL;
 #ifdef USE_CUSTOM_IO
         if (use_custom_io[AVIdx])
         {
@@ -7811,9 +8108,11 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
         }
 #endif
         avformat_close_input(&avContextTab[AVIdx]);
-        g_hls_all_variants = 1;
+        g_hls_all_variants = !dash_all;
+        dashOpenAll = dash_all;
         err = container_ffmpeg_init_av_context(context, filename, fileSize, moovAtomFile, moovAtomOffset, AVIdx);
         g_hls_all_variants = 0;
+        dashOpenAll = 0;
         return err;
     }
 
@@ -8210,6 +8509,8 @@ int32_t container_ffmpeg_update_tracks(Context_t *context, char *filename, int32
 {
     int32_t ret = update_tracks(context, filename, initial, initial);
     if (initial)
+        dashTracksUpdate = !ret && context->playback->isDash ? update_tracks : NULL;
+    if (initial)
         lateAudioUpdate = !ret && avContextTab[0] && is_hls_input(avContextTab[0]) &&
                           !context->playback->isAudio ? update_tracks : NULL;
     return ret;
@@ -8542,6 +8843,8 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                     track.Id             = stream_track_id(avContext, stream);
                     track.aacbuf         = 0;
                     track.have_aacheader = -1;
+                    /* set up with its first packet, see dash_track_opened() */
+                    track.manifest_only  = dash_not_opened(stream);
 
                     track.duration       = (int64_t)av_rescale(stream->duration, (int64_t)stream->time_base.num * 1000, stream->time_base.den);
                     if(stream->duration == AV_NOPTS_VALUE)
@@ -8550,7 +8853,11 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                         track.duration = context_duration_ms(avContext);
                     }
 
-                    if (AudioTranscoderSetupTrack(&track, cAVIdx, stream, encoding))
+                    if (track.manifest_only)
+                    {
+                        ffmpeg_printf(10, "track %d is listed, not opened\n", track.Id);
+                    }
+                    else if (AudioTranscoderSetupTrack(&track, cAVIdx, stream, encoding))
                     {
                         ffmpeg_printf(10, " Handle transcode = %d\n", track.transcode);
                     }
@@ -8990,6 +9297,10 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
             if (!currAudioTrack)
             {
                 selTrackIdx = select_dash_audio(Tracks, TrackCount, selTrackIdx);
+                /* the one that is open already */
+                for (i = 0; dashStartAudio && i < TrackCount; ++i)
+                    if (!Tracks[i].pending && Tracks[i].Id >= 0 && Tracks[i].stream == dashStartAudio)
+                        selTrackIdx = i;
             }
 
             if (selTrackIdx > -1)
